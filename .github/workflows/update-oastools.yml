@@ -122,7 +122,9 @@ jobs:
           git push -u origin "${BRANCH}"
           gh pr create \
             --title "chore: bump oastools to ${VERSION}" \
-            --body "Automated dependency update triggered by oastools ${VERSION} release."
+            --body "Automated dependency update triggered by oastools ${VERSION} release.
+
+          @coderabbitai ignore"
           gh pr merge --admin --squash
 
       - name: Sync to merged main
