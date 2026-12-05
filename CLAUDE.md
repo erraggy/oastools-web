@@ -19,6 +19,7 @@ The main `oastools` library repo is located at `~/code/oastools` (sibling direct
 ### Merging PRs
 - Branch protections require review approval to merge
 - Since the repo owner cannot self-review, use `gh pr merge --admin --squash` for owner PRs
+- A PR to be admin-merged once CI passes, without waiting for a review, carries `@coderabbitai ignore` on its own line in its description. A PR merged on a CodeRabbit approval does not.
 - Remote branches auto-delete on merge; only local branch cleanup needed
 
 ### Commit Conventions
