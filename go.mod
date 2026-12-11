@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	cloud.google.com/go/compute/metadata v0.9.0
-	github.com/erraggy/oastools v1.72.0
+	github.com/erraggy/oastools v1.73.0
 	go.opentelemetry.io/otel v1.46.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.46.0
 	go.opentelemetry.io/otel/metric v1.46.0
