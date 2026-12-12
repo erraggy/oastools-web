@@ -20,12 +20,12 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.OASTOOLS_WEB_PAT }}
           fetch-depth: 0
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.26"
           check-latest: true
@@ -93,9 +93,9 @@ jobs:
 
           go mod tidy
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
 
       - run: npm ci
@@ -134,13 +134,13 @@ jobs:
           git checkout main
           git reset --hard origin/main
 
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@v3
         with:
           # yamllint disable-line rule:line-length
           workload_identity_provider: "projects/222514409878/locations/global/workloadIdentityPools/github-actions/providers/github"
           service_account: "github-actions@oastools-web.iam.gserviceaccount.com"
 
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@v3
         with:
           project_id: oastools-web
 
