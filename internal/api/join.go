@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/erraggy/oastools/builder"
@@ -216,35 +217,70 @@ func strategyComparesSchemas(s joiner.CollisionStrategy) bool {
 	return s == joiner.StrategyDeduplicateEquivalent || s == joiner.StrategyDeduplicateOrRename
 }
 
+// collisionAdvice says how the web UI resolves a collision.
+const collisionAdvice = `Change the Collision Strategy to "First" (keep first occurrence) ` +
+	`or "Rename" (append suffix to duplicates) to resolve.`
+
 // formatJoinError rewrites joiner errors into user-friendly messages.
-// For CollisionError instances, the joiner library produces CLI-oriented messages
+// For collision errors, the joiner library produces CLI-oriented messages
 // (e.g., "set --path-strategy to 'accept-left'") that reference flags and internal
 // strategy names. This translates them for the web UI. Other error types pass
 // through with a generic prefix.
 func formatJoinError(err error) string {
+	var all *joiner.CollisionsError
+	if errors.As(err, &all) && len(all.Collisions) > 0 {
+		return formatCollisions(all.Collisions)
+	}
 	var ce *joiner.CollisionError
 	if !errors.As(err, &ce) {
 		return fmt.Sprintf("join operation failed: %v", err)
 	}
 
-	// Map internal strategy names to UI labels
-	strategyLabel := map[joiner.CollisionStrategy]string{
-		joiner.StrategyFailOnCollision:       "Error",
-		joiner.StrategyAcceptLeft:            "First",
-		joiner.StrategyRenameRight:           "Rename",
-		joiner.StrategyDeduplicateEquivalent: "Deduplicate",
-		joiner.StrategyDeduplicateOrRename:   "Deduplicate or Rename",
+	msg := fmt.Sprintf("Collision in %s: '%s' is defined in both %s and %s. Current strategy: %s. %s",
+		ce.Section, ce.Key, ce.FirstFile, ce.SecondFile, collisionStrategyLabel(ce.Strategy), collisionAdvice)
+	if ce.Note != "" {
+		msg += " The two are served at different URLs, so keeping one side drops an operation the other document serves."
 	}
+	return msg
+}
 
-	strategy := "Error"
-	if label, ok := strategyLabel[ce.Strategy]; ok {
-		strategy = label
+// formatCollisions names every collision the joiner refused in one message.
+func formatCollisions(collisions []*joiner.CollisionError) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d collisions in %s: ", len(collisions), collisions[0].Section)
+	apart := false
+	for i, ce := range collisions {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "'%s' (%s and %s", ce.Key, ce.FirstFile, ce.SecondFile)
+		if ce.Note != "" {
+			apart = true
+			b.WriteString(", served at different URLs")
+		}
+		b.WriteString(")")
 	}
+	fmt.Fprintf(&b, ". Current strategy: %s. %s", collisionStrategyLabel(collisions[0].Strategy), collisionAdvice)
+	if apart {
+		b.WriteString(" Where the two are served at different URLs, keeping one side drops an operation the other document serves.")
+	}
+	return b.String()
+}
 
-	return fmt.Sprintf("Collision in %s: '%s' is defined in both %s and %s. "+
-		"Current strategy: %s. Change the Collision Strategy to \"First\" (keep first occurrence) "+
-		"or \"Rename\" (append suffix to duplicates) to resolve.",
-		ce.Section, ce.Key, ce.FirstFile, ce.SecondFile, strategy)
+// collisionStrategyLabel maps an internal strategy name to its UI label.
+func collisionStrategyLabel(strategy joiner.CollisionStrategy) string {
+	switch strategy {
+	case joiner.StrategyAcceptLeft:
+		return "First"
+	case joiner.StrategyRenameRight:
+		return "Rename"
+	case joiner.StrategyDeduplicateEquivalent:
+		return "Deduplicate"
+	case joiner.StrategyDeduplicateOrRename:
+		return "Deduplicate or Rename"
+	default:
+		return "Error"
+	}
 }
 
 func (h *Handler) buildJoinResponse(parseResults []parser.ParseResult, joinResult *joiner.JoinResult, output, format string) JoinResponse {
