@@ -10,7 +10,7 @@ LDFLAGS := -ldflags "-s -w -X main.version=$(VERSION)"
 # Pinned linter version. This is the single source of truth: CI installs it via
 # the install-linter target, and the lint target refuses to run against any
 # other version, so local and CI cannot silently disagree about what passes.
-GOLANGCI_LINT_VERSION := v2.13.2
+GOLANGCI_LINT_VERSION := v2.16.0
 
 # =============================================================================
 # Build Targets

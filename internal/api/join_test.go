@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/erraggy/oastools/joiner"
+	"github.com/erraggy/oastools/parser"
 )
 
 // =============================================================================
@@ -42,6 +43,94 @@ func TestParseSchemaStrategy(t *testing.T) {
 // =============================================================================
 
 func TestFormatJoinError(t *testing.T) {
+	t.Run("several collisions are all named", func(t *testing.T) {
+		err := &joiner.CollisionsError{Collisions: []*joiner.CollisionError{
+			{Section: "paths", Key: "/pets", FirstFile: "api1.yaml", SecondFile: "api2.yaml", Strategy: joiner.StrategyFailOnCollision},
+			{Section: "paths", Key: "/cats", FirstFile: "api1.yaml", SecondFile: "api3.yaml", Strategy: joiner.StrategyFailOnCollision},
+		}}
+		msg := formatJoinError(err)
+		for _, want := range []string{"2 collisions in paths", "'/pets' (api1.yaml and api2.yaml)", "'/cats' (api1.yaml and api3.yaml)", "Current strategy: Error", `"First"`} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("expected %q in message, got: %s", want, msg)
+			}
+		}
+		for _, unwanted := range []string{"--path-strategy", "accept-left", "different URLs"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("did not expect %q in message, got: %s", unwanted, msg)
+			}
+		}
+	})
+
+	t.Run("several collisions say which are served at different URLs", func(t *testing.T) {
+		const note = "The two are served at different URLs, which one path key cannot say"
+		err := &joiner.CollisionsError{Collisions: []*joiner.CollisionError{
+			{Section: "paths", Key: "/pets", FirstFile: "api1.yaml", SecondFile: "api2.yaml", Strategy: joiner.StrategyFailOnCollision},
+			{Section: "paths", Key: "/cats", FirstFile: "api1.yaml", SecondFile: "api2.yaml", Strategy: joiner.StrategyFailOnCollision, Note: note},
+		}}
+		msg := formatJoinError(err)
+		if !strings.Contains(msg, "'/cats' (api1.yaml and api2.yaml, served at different URLs)") {
+			t.Errorf("expected the marked path in message, got: %s", msg)
+		}
+		if strings.Contains(msg, "'/pets' (api1.yaml and api2.yaml, served") {
+			t.Errorf("did not expect the unmarked path to be marked, got: %s", msg)
+		}
+		if !strings.Contains(msg, "keeping one side drops an operation") {
+			t.Errorf("expected what keeping one side costs, got: %s", msg)
+		}
+	})
+
+	t.Run("one collision says when the two are served at different URLs", func(t *testing.T) {
+		err := &joiner.CollisionError{
+			Section: "paths", Key: "/pets", FirstFile: "api1.yaml", SecondFile: "api2.yaml",
+			Strategy: joiner.StrategyFailOnCollision,
+			Note:     "The two are served at different URLs, which one path key cannot say",
+		}
+		msg := formatJoinError(err)
+		if !strings.Contains(msg, "'/pets' is defined in both api1.yaml and api2.yaml") {
+			t.Errorf("expected the collision in message, got: %s", msg)
+		}
+		if !strings.Contains(msg, "served at different URLs") || !strings.Contains(msg, "keeping one side drops an operation") {
+			t.Errorf("expected the different URLs note in message, got: %s", msg)
+		}
+	})
+
+	t.Run("a join of colliding paths names each one", func(t *testing.T) {
+		doc := func(title string) parser.ParseResult {
+			spec := `openapi: 3.0.3
+info:
+  title: ` + title + `
+  version: "1"
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          description: ok
+  /cats:
+    get:
+      responses:
+        "200":
+          description: ok
+`
+			result, err := parser.ParseWithOptions(parser.WithBytes([]byte(spec)))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			result.SourcePath = title + ".yaml"
+			return *result
+		}
+		_, err := joiner.JoinWithOptions(joiner.WithParsed(doc("one"), doc("two")))
+		if err == nil {
+			t.Fatal("expected the join to be refused")
+		}
+		msg := formatJoinError(err)
+		for _, want := range []string{"2 collisions in paths", "'/cats' (one.yaml and two.yaml)", "'/pets' (one.yaml and two.yaml)"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("expected %q in message, got: %s", want, msg)
+			}
+		}
+	})
+
 	t.Run("non-CollisionError returns generic message", func(t *testing.T) {
 		err := errors.New("something broke")
 		msg := formatJoinError(err)
