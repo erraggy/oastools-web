@@ -420,7 +420,7 @@
             {{range $contentType, $mediaType := .Operation.RequestBody.Content}}
             <li>
                 <code>{{$contentType}}</code>
-                {{if $mediaType.Schema}}{{if $mediaType.Schema.Ref}} &rarr; {{schemaName $mediaType.Schema.Ref}}{{end}}{{end}}
+                {{with $mediaType}}{{if .Schema}}{{if .Schema.Ref}} &rarr; {{schemaName .Schema.Ref}}{{end}}{{end}}{{end}}
             </li>
             {{end}}
         </ul>
@@ -440,14 +440,14 @@
                 <tr>
                     <td><code>default</code></td>
                     <td>{{.Operation.Responses.Default.Description}}</td>
-                    <td>{{if .Operation.Responses.Default.Schema}}{{if .Operation.Responses.Default.Schema.Ref}}{{schemaName .Operation.Responses.Default.Schema.Ref}}{{end}}{{else}}{{range $ct, $mt := .Operation.Responses.Default.Content}}{{if $mt.Schema}}{{if $mt.Schema.Ref}}{{schemaName $mt.Schema.Ref}}{{end}}{{end}}{{end}}{{end}}</td>
+                    <td>{{if .Operation.Responses.Default.Schema}}{{if .Operation.Responses.Default.Schema.Ref}}{{schemaName .Operation.Responses.Default.Schema.Ref}}{{end}}{{else}}{{range $ct, $mt := .Operation.Responses.Default.Content}}{{with $mt}}{{if .Schema}}{{if .Schema.Ref}}{{schemaName .Schema.Ref}}{{end}}{{end}}{{end}}{{end}}{{end}}</td>
                 </tr>
                 {{end}}
                 {{range $status, $response := .Operation.Responses.Codes}}
                 <tr>
                     <td><code>{{$status}}</code></td>
                     <td>{{$response.Description}}</td>
-                    <td>{{if $response.Schema}}{{if $response.Schema.Ref}}{{schemaName $response.Schema.Ref}}{{end}}{{else}}{{range $ct, $mt := $response.Content}}{{if $mt.Schema}}{{if $mt.Schema.Ref}}{{schemaName $mt.Schema.Ref}}{{end}}{{end}}{{end}}{{end}}</td>
+                    <td>{{if $response.Schema}}{{if $response.Schema.Ref}}{{schemaName $response.Schema.Ref}}{{end}}{{else}}{{range $ct, $mt := $response.Content}}{{with $mt}}{{if .Schema}}{{if .Schema.Ref}}{{schemaName .Schema.Ref}}{{end}}{{end}}{{end}}{{end}}{{end}}</td>
                 </tr>
                 {{end}}
             </tbody>

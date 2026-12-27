@@ -1,9 +1,14 @@
 package api
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/erraggy/oastools/builder"
 	"github.com/erraggy/oastools/parser"
 	"github.com/erraggy/oastools/walker"
 )
@@ -113,6 +118,262 @@ func TestSchemaUsagesAreListedByStatusCode(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("usage contexts = %v, want %v", got, want)
+		}
+	}
+}
+
+func usagesOf(t *testing.T, spec, schemaName string) []SchemaUsage {
+	t.Helper()
+	parseResult, err := parser.ParseWithOptions(parser.WithBytes([]byte(spec)))
+	if err != nil {
+		t.Fatalf("failed to parse test spec: %v", err)
+	}
+	operations, err := walker.CollectOperations(parseResult)
+	if err != nil {
+		t.Fatalf("failed to collect operations: %v", err)
+	}
+	return findSchemaUsages(&ExploreAnalysis{ParseResult: parseResult, Operations: operations}, schemaName)
+}
+
+func TestSchemaUsages(t *testing.T) {
+	tests := []struct {
+		name string
+		spec string
+		want []SchemaUsage
+	}{
+		{
+			name: "a media type written with no value is passed over",
+			spec: `openapi: 3.0.3
+info:
+  title: Blank
+  version: 1.0.0
+paths:
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Pet'
+        default:
+          description: other
+          content:
+            application/json:
+components:
+  schemas:
+    Pet:
+      type: object
+`,
+			want: []SchemaUsage{
+				{Method: "post", PathTemplate: "/pets", Context: "request body"},
+				{Method: "post", PathTemplate: "/pets", Context: "response 200"},
+			},
+		},
+		{
+			name: "the default response is searched, after the status codes",
+			spec: `openapi: 3.0.3
+info:
+  title: Default
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pet'
+        default:
+          description: other
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pet'
+components:
+  schemas:
+    Pet:
+      type: object
+`,
+			want: []SchemaUsage{
+				{Method: "get", PathTemplate: "/pets", Context: "response 200"},
+				{Method: "get", PathTemplate: "/pets", Context: "response default"},
+			},
+		},
+		{
+			name: "a parameter outside the body and an operation with no responses are no usage",
+			spec: `openapi: 3.0.3
+info:
+  title: Elsewhere
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      parameters:
+        - name: like
+          in: query
+          schema:
+            $ref: '#/components/schemas/Pet'
+components:
+  schemas:
+    Pet:
+      type: object
+`,
+			want: nil,
+		},
+		{
+			name: "one schema under two media types is one usage",
+			spec: `openapi: 3.0.3
+info:
+  title: Twice
+  version: 1.0.0
+paths:
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pet'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pet'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Pet'
+components:
+  schemas:
+    Pet:
+      type: object
+`,
+			want: []SchemaUsage{
+				{Method: "post", PathTemplate: "/pets", Context: "request body"},
+				{Method: "post", PathTemplate: "/pets", Context: "response 200"},
+			},
+		},
+		{
+			name: "an OAS 2.0 body parameter and response schema are searched",
+			spec: `swagger: "2.0"
+info:
+  title: Two
+  version: 1.0.0
+paths:
+  /pets:
+    post:
+      parameters:
+        - name: pet
+          in: body
+          schema:
+            $ref: '#/definitions/Pet'
+      responses:
+        "200":
+          description: ok
+          schema:
+            $ref: '#/definitions/Pet'
+        default:
+          description: other
+          schema:
+            $ref: '#/definitions/Pet'
+definitions:
+  Pet:
+    type: object
+`,
+			want: []SchemaUsage{
+				{Method: "post", PathTemplate: "/pets", Context: "request body"},
+				{Method: "post", PathTemplate: "/pets", Context: "response 200"},
+				{Method: "post", PathTemplate: "/pets", Context: "response default"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := usagesOf(t, tt.spec, "Pet")
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("usages = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+const blankMediaTypeSpec = `openapi: 3.0.3
+info:
+  title: Blank
+  version: 1.0.0
+paths:
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/Pet'
+      responses:
+        "200":
+          description: ok
+          content:
+            text/plain:
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Pet'
+        default:
+          description: other
+          content:
+            text/csv:
+components:
+  schemas:
+    Pet:
+      type: object
+`
+
+// A media type written with no value is a nil entry of the content map, and
+// the operation detail has to list it without reading a schema from it.
+func TestOperationDetailShowsAMediaTypeWrittenWithNoValue(t *testing.T) {
+	h := newTestHandler(t)
+	parseResult, err := parser.ParseWithOptions(parser.WithBytes([]byte(blankMediaTypeSpec)))
+	if err != nil {
+		t.Fatalf("failed to parse test spec: %v", err)
+	}
+	operations, err := walker.CollectOperations(parseResult)
+	if err != nil {
+		t.Fatalf("failed to collect operations: %v", err)
+	}
+	const hash = "blank-media-type"
+	exploreCache.Set(hash, &ExploreAnalysis{Hash: hash, ParseResult: parseResult, Operations: operations})
+	t.Cleanup(func() { exploreCache.Delete(hash) })
+
+	req := httptest.NewRequest(http.MethodGet, "/api/explore/operation?h="+hash+"&path=/pets&method=post", nil)
+	resp := h.handleExploreOperationDetail(context.Background(), &builder.Request{HTTPRequest: req})
+	rec := httptest.NewRecorder()
+	if err := resp.WriteTo(rec); err != nil {
+		t.Fatalf("WriteTo failed: %v", err)
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"application/json", "application/xml", "Pet"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("operation detail does not mention %q", want)
 		}
 	}
 }
