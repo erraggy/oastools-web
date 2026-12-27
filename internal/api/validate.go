@@ -73,7 +73,10 @@ func (h *Handler) handleValidate(_ context.Context, req *builder.Request) builde
 
 	// Parse using oastools
 	parseStart := time.Now()
-	parseResult, err := parser.ParseWithOptions(parser.WithBytes(input.Content))
+	parseResult, err := parser.ParseWithOptions(
+		parser.WithBytes(input.Content),
+		parser.WithValidateStructure(validateStructure),
+	)
 	h.instruments.recordPackageDuration(r.Context(), "parser", parseStart)
 	if err != nil {
 		return h.renderError(r, http.StatusBadRequest, "PARSE_FAILED",

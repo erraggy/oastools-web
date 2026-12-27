@@ -13,11 +13,18 @@ import (
 
 // DiffResponse represents the diff result.
 type DiffResponse struct {
+	Mode        string       `json:"mode"`
 	BaseVersion string       `json:"baseVersion"`
 	HeadVersion string       `json:"headVersion"`
 	Summary     DiffSummary  `json:"summary"`
 	Changes     []DiffChange `json:"changes"`
 }
+
+// The values of the diff form's mode field, and of DiffResponse.Mode.
+const (
+	diffModeSimple   = "simple"
+	diffModeBreaking = "breaking"
+)
 
 // DiffSummary contains summary statistics of the diff.
 type DiffSummary struct {
@@ -61,7 +68,7 @@ func (h *Handler) handleDiff(_ context.Context, req *builder.Request) builder.Re
 	// Parse options
 	modeStr := r.FormValue("mode")
 	mode := differ.ModeBreaking
-	if modeStr == "simple" {
+	if modeStr == diffModeSimple {
 		mode = differ.ModeSimple
 	}
 	includeInfo := r.FormValue("includeInfo") != "off"
@@ -101,7 +108,7 @@ func (h *Handler) handleDiff(_ context.Context, req *builder.Request) builder.Re
 	}
 
 	// Build response
-	result := h.buildDiffResponse(baseResult, headResult, diffResult)
+	result := h.buildDiffResponse(baseResult, headResult, diffResult, mode)
 
 	// Content negotiation
 	if wantsHTML(r) {
@@ -111,28 +118,38 @@ func (h *Handler) handleDiff(_ context.Context, req *builder.Request) builder.Re
 	return builder.JSON(http.StatusOK, result)
 }
 
-func (h *Handler) buildDiffResponse(baseResult, headResult *parser.ParseResult, diffResult *differ.DiffResult) DiffResponse {
+// buildDiffResponse reports severities only in breaking mode. Simple mode
+// judges none: the differ leaves each change's severity at its zero value,
+// which reads as "error", so passing it on would call every difference breaking.
+func (h *Handler) buildDiffResponse(baseResult, headResult *parser.ParseResult, diffResult *differ.DiffResult, mode differ.DiffMode) DiffResponse {
 	changes := make([]DiffChange, 0, len(diffResult.Changes))
+	judged := mode == differ.ModeBreaking
 
 	for _, change := range diffResult.Changes {
-		changes = append(changes, DiffChange{
+		c := DiffChange{
 			Path:     change.Path,
 			Type:     string(change.Type),
 			Category: string(change.Category),
-			Severity: change.Severity.String(),
 			Message:  change.Message,
-		})
+		}
+		if judged {
+			c.Severity = change.Severity.String()
+		}
+		changes = append(changes, c)
 	}
 
-	return DiffResponse{
+	resp := DiffResponse{
+		Mode:        diffModeSimple,
 		BaseVersion: baseResult.Version,
 		HeadVersion: headResult.Version,
-		Summary: DiffSummary{
-			Total:    len(diffResult.Changes),
-			Breaking: diffResult.BreakingCount,
-			Warnings: diffResult.WarningCount,
-			Info:     diffResult.InfoCount,
-		},
-		Changes: changes,
+		Summary:     DiffSummary{Total: len(diffResult.Changes)},
+		Changes:     changes,
 	}
+	if judged {
+		resp.Mode = diffModeBreaking
+		resp.Summary.Breaking = diffResult.BreakingCount
+		resp.Summary.Warnings = diffResult.WarningCount
+		resp.Summary.Info = diffResult.InfoCount
+	}
+	return resp
 }

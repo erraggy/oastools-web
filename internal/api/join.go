@@ -105,7 +105,19 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	config := joiner.DefaultConfig()
 	config.DefaultStrategy = parseCollisionStrategy(r.FormValue("strategy"))
 
-	// Apply advanced options when specified (empty means "same as default")
+	// The joiner reads an empty strategy for schemas or for the other
+	// components as "use DefaultStrategy". DefaultConfig fills both with
+	// "keep the first", which would leave the form's main choice unused.
+	// The joiner renames schemas only and refuses that strategy for any other
+	// component, so under Rename those keep DefaultConfig's "keep the first".
+	config.SchemaStrategy = ""
+	if config.DefaultStrategy != joiner.StrategyRenameRight {
+		config.ComponentStrategy = ""
+	}
+
+	// Paths keep DefaultConfig's refusal unless the path setting says otherwise:
+	// a path cannot be renamed, so every other answer drops one document's
+	// operations, and that is not done on the strength of a choice about names.
 	if ps := r.FormValue("pathStrategy"); ps != "" {
 		config.PathStrategy = parseCollisionStrategy(ps)
 	}
@@ -217,9 +229,22 @@ func strategyComparesSchemas(s joiner.CollisionStrategy) bool {
 	return s == joiner.StrategyDeduplicateEquivalent || s == joiner.StrategyDeduplicateOrRename
 }
 
-// collisionAdvice says how the web UI resolves a collision.
+// collisionAdvice says how the web UI resolves a collision of names.
 const collisionAdvice = `Change the Collision Strategy to "First" (keep first occurrence) ` +
 	`or "Rename" (append suffix to duplicates) to resolve.`
+
+// pathCollisionAdvice says how the web UI resolves a collision of paths, which
+// have a setting of their own and cannot be renamed.
+const pathCollisionAdvice = `To keep the first document's version of each, open Advanced Options ` +
+	`and set the Path Collision Strategy to "First".`
+
+// adviceFor returns the advice for a collision in the given section.
+func adviceFor(section string) string {
+	if section == "paths" || section == "webhooks" {
+		return pathCollisionAdvice
+	}
+	return collisionAdvice
+}
 
 // formatJoinError rewrites joiner errors into user-friendly messages.
 // For collision errors, the joiner library produces CLI-oriented messages
@@ -237,7 +262,7 @@ func formatJoinError(err error) string {
 	}
 
 	msg := fmt.Sprintf("Collision in %s: '%s' is defined in both %s and %s. Current strategy: %s. %s",
-		ce.Section, ce.Key, ce.FirstFile, ce.SecondFile, collisionStrategyLabel(ce.Strategy), collisionAdvice)
+		ce.Section, ce.Key, ce.FirstFile, ce.SecondFile, collisionStrategyLabel(ce.Strategy), adviceFor(ce.Section))
 	if ce.Note != "" {
 		msg += " The two are served at different URLs, so keeping one side drops an operation the other document serves."
 	}
@@ -260,7 +285,7 @@ func formatCollisions(collisions []*joiner.CollisionError) string {
 		}
 		b.WriteString(")")
 	}
-	fmt.Fprintf(&b, ". Current strategy: %s. %s", collisionStrategyLabel(collisions[0].Strategy), collisionAdvice)
+	fmt.Fprintf(&b, ". Current strategy: %s. %s", collisionStrategyLabel(collisions[0].Strategy), adviceFor(collisions[0].Section))
 	if apart {
 		b.WriteString(" Where the two are served at different URLs, keeping one side drops an operation the other document serves.")
 	}

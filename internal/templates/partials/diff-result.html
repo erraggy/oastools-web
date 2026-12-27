@@ -2,7 +2,9 @@
 <div class="result">
     <div class="result-header">
         <h2>Comparison Result</h2>
-        {{if gt .Summary.Breaking 0}}
+        {{if eq .Mode "simple"}}
+        <span class="badge badge-info">{{.Summary.Total}} {{if eq .Summary.Total 1}}difference{{else}}differences{{end}}</span>
+        {{else if gt .Summary.Breaking 0}}
         <span class="badge badge-error">{{.Summary.Breaking}} breaking changes</span>
         {{else}}
         <span class="badge badge-success">No breaking changes</span>
@@ -18,13 +20,16 @@
         <dl class="stats-grid">
             <dt>Total Changes</dt>
             <dd>{{.Summary.Total}}</dd>
+            {{if ne .Mode "simple"}}
             <dt>Breaking</dt>
             <dd class="stat-breaking">{{.Summary.Breaking}}</dd>
             <dt>Warnings</dt>
             <dd class="stat-warning">{{.Summary.Warnings}}</dd>
             <dt>Info</dt>
             <dd class="stat-info">{{.Summary.Info}}</dd>
+            {{end}}
         </dl>
+        {{if eq .Mode "simple"}}<p class="option-hint">Simple mode lists every difference without judging whether it breaks clients. Choose Breaking mode under Advanced Options for that.</p>{{end}}
     </div>
 
     {{if .Changes}}
@@ -32,12 +37,12 @@
         <h3>Changes ({{len .Changes}})</h3>
         <ul class="issue-list">
             {{range .Changes}}
-            <li class="issue-item issue-{{.Severity}}">
+            <li class="issue-item issue-{{if .Severity}}{{.Severity}}{{else}}info{{end}}">
                 <div class="change-header">
                     <code class="issue-path">{{.Path}}</code>
                     <span class="change-type change-type-{{.Type}}">{{.Type}}</span>
                     <span class="change-category">{{.Category}}</span>
-                    <span class="badge badge-{{.Severity}} badge-small">{{.Severity}}</span>
+                    {{if .Severity}}<span class="badge badge-{{.Severity}} badge-small">{{.Severity}}</span>{{end}}
                 </div>
                 <p class="issue-message">{{.Message}}</p>
             </li>

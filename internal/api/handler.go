@@ -130,7 +130,7 @@ func NewHandler(cfg *config.Config, version string) (*Handler, error) {
 
 	// Parse each page template into a cloned base to avoid block collisions
 	pageTemplates := make(map[string]*template.Template)
-	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html"}
+	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html", notFoundPage}
 	for _, page := range pages {
 		// Clone base template so each page gets its own copy
 		clone, err := base.Clone()
@@ -243,6 +243,9 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
 	h.servePage(w, r)
 }
 
+// notFoundPage is the template served, with status 404, for an unknown path.
+const notFoundPage = "notfound.html"
+
 // servePage renders HTML pages for non-API routes.
 func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{
@@ -251,6 +254,7 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		"CurrentPath":     r.URL.Path,
 	}
 
+	status := http.StatusOK
 	var templateName string
 	switch r.URL.Path {
 	case "/":
@@ -270,8 +274,8 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	case "/explore":
 		templateName = "explore.html"
 	default:
-		http.NotFound(w, r)
-		return
+		templateName = notFoundPage
+		status = http.StatusNotFound
 	}
 
 	// Get the page-specific template (each page has its own cloned base)
@@ -283,6 +287,9 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	// Execute the page template - it calls {{template "base" .}} which uses this page's block definitions
 	if err := tmpl.ExecuteTemplate(w, templateName, data); err != nil {
 		slog.Error("page template execution failed",
