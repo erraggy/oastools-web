@@ -265,6 +265,7 @@ footer .version-info {
 }
 
 .example-picker select {
+    max-width: 100%;
     padding: 0.375rem 0.75rem;
     font-size: 0.875rem;
     border: 1px solid var(--color-border);
@@ -564,6 +565,7 @@ pre code.hljs {
 
 /* URL input styling */
 .form-group input[type="url"],
+.form-group input[type="text"],
 .input-content input[type="url"] {
     width: 100%;
     padding: 0.75rem;
@@ -1912,3 +1914,29 @@ small {
     text-transform: uppercase;
 }
 
+
+/* Generate result: one collapsible block per generated file */
+details.generated-file {
+    margin-top: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+}
+
+details.generated-file > summary {
+    padding: 0.75rem 1rem;
+    cursor: pointer;
+    font-weight: 500;
+}
+
+details.generated-file .file-size {
+    color: var(--color-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    margin-left: 0.5rem;
+}
+
+details.generated-file .output-section {
+    margin: 0;
+    padding: 0 1rem 1rem;
+}

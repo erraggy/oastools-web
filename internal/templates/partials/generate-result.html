@@ -1,0 +1,53 @@
+{{define "generate-result.html"}}
+<div class="result">
+    <div class="result-header">
+        <h2>Generated Code</h2>
+        <span class="badge badge-success">{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}</span>
+        {{if .Issues}}<span class="badge badge-warning">{{len .Issues}}{{if .OmittedIssues}}+{{end}} note{{if or .OmittedIssues (ne (len .Issues) 1)}}s{{end}}</span>{{end}}
+    </div>
+
+    <p class="version-info">
+        OpenAPI Version: <strong>{{.Version}}</strong>
+        · package <strong>{{.PackageName}}</strong>
+        · {{.Types}} type{{if ne .Types 1}}s{{end}}{{if .Operations}}
+        · {{.Operations}} operation{{if ne .Operations 1}}s{{end}}{{end}}
+    </p>
+
+    {{if .OmittedFiles}}
+    <p class="option-hint">{{.OmittedFiles}} file{{if ne .OmittedFiles 1}}s are{{else}} is{{end}} not shown: the generated code is larger than this page displays. Each one is named below with its size. Run <code>oastools generate</code> locally to get every file.</p>
+    {{end}}
+
+    {{if .Issues}}
+    <div class="issues-section">
+        <h3>Generator Notes ({{len .Issues}}{{if .OmittedIssues}} shown{{end}})</h3>
+        <ul class="issue-list">
+            {{range .Issues}}
+            <li class="issue-item issue-{{if eq .Severity "info"}}info{{else if eq .Severity "warning"}}warning{{else}}error{{end}}">
+                {{if .Path}}<code class="issue-path">{{.Path}}</code>{{end}}
+                <p class="issue-message">{{.Message}}</p>
+            </li>
+            {{end}}
+        </ul>
+        {{if .OmittedIssues}}<p class="option-hint">{{.OmittedIssues}} more note{{if ne .OmittedIssues 1}}s are{{else}} is{{end}} not shown.</p>{{end}}
+    </div>
+    {{end}}
+
+    {{range $i, $f := .Files}}
+    <details class="generated-file"{{if and (eq $i 0) (not $f.Omitted)}} open{{end}}>
+        <summary><code>{{$f.Name}}</code> <span class="file-size">{{$f.Lines}} lines{{if $f.Omitted}}, {{$f.Bytes}} bytes, not shown{{end}}</span></summary>
+        {{if not $f.Omitted}}
+        <div class="output-section">
+            <div class="output-header">
+                <h3>{{$f.Name}}</h3>
+                <div class="output-actions">
+                    <button type="button" class="btn btn-small" data-file-action="copy">Copy</button>
+                    <button type="button" class="btn btn-small" data-file-action="download" data-file-name="{{$f.Name}}">Download</button>
+                </div>
+            </div>
+            <pre class="code-output"><code class="language-{{if hasSuffix $f.Name ".go"}}go{{else}}plaintext{{end}}">{{$f.Content}}</code></pre>
+        </div>
+        {{end}}
+    </details>
+    {{end}}
+</div>
+{{end}}

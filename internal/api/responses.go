@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/erraggy/oastools/builder"
 	"go.yaml.in/yaml/v4"
@@ -61,6 +62,12 @@ type errorTemplateData struct {
 // For HTMX requests, renders the error template; otherwise returns JSON.
 // All errors are logged server-side for monitoring and debugging.
 func (h *Handler) renderError(r *http.Request, status int, code, message string) builder.Response {
+	return h.renderErrorDetails(r, status, code, message, nil)
+}
+
+// renderErrorDetails is renderError with the reasons behind the message, one
+// per line on the page and as error.details in JSON.
+func (h *Handler) renderErrorDetails(r *http.Request, status int, code, message string, details []ErrorDetail) builder.Response {
 	// Log all errors server-side for monitoring and debugging
 	attrs := []any{
 		"status", status,
@@ -77,8 +84,13 @@ func (h *Handler) renderError(r *http.Request, status int, code, message string)
 
 	if wantsHTML(r) {
 		var buf bytes.Buffer
+		lines := make([]string, 0, len(details))
+		for _, d := range details {
+			lines = append(lines, d.Message)
+		}
 		if err := h.partials.ExecuteTemplate(&buf, "error", errorTemplateData{
 			Message: message,
+			Details: strings.Join(lines, "\n"),
 		}); err != nil {
 			slog.Error("error template execution failed", "error", err)
 			return builder.Error(status, message)
@@ -89,6 +101,7 @@ func (h *Handler) renderError(r *http.Request, status int, code, message string)
 		Error: ErrorDetail{
 			Code:    code,
 			Message: message,
+			Details: details,
 		},
 	})
 }

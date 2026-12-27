@@ -1,0 +1,86 @@
+{{template "base" .}}
+
+{{define "title"}}Generate - oastools{{end}}
+
+{{define "content"}}
+<section class="operation-page">
+    <h1>Generate Go Code</h1>
+    <p>Generate Go types, an HTTP client, or a server interface from your OpenAPI specification.</p>
+
+    <form hx-post="/api/generate"
+          hx-target="#result"
+          hx-indicator="#spinner"
+          hx-swap="innerHTML"
+          enctype="multipart/form-data">
+
+        <div class="input-section" data-field="spec">
+            <label>Specification</label>
+            <div class="example-picker">
+                <select onchange="loadExample(this)">
+                    <option value="">Load Example...</option>
+                    <option value="petstore-3.0">Petstore (Clean)</option>
+                    <option value="petstore-full">Petstore (Full Featured)</option>
+                    <option value="petstore-2.0">Petstore 2.0</option>
+                    <option value="orders-api">Orders API</option>
+                </select>
+            </div>
+            <div class="input-tabs">
+                <button type="button" class="input-tab active" data-mode="file" onclick="switchInputMode(this.closest('.input-section'), 'file')">Upload File</button>
+                <button type="button" class="input-tab" data-mode="paste" onclick="switchInputMode(this.closest('.input-section'), 'paste')">Paste Content</button>
+                <button type="button" class="input-tab" data-mode="url" onclick="switchInputMode(this.closest('.input-section'), 'url')">Fetch URL</button>
+            </div>
+            <div class="input-content" data-mode="file">
+                <input type="file" id="spec" name="spec" accept=".json,.yaml,.yml" data-required="true" required>
+                <small>Accepts JSON or YAML files up to 512KB</small>
+            </div>
+            <div class="input-content hidden" data-mode="paste">
+                <textarea name="spec_content" rows="12" placeholder="Paste your OpenAPI specification here (JSON or YAML)..." disabled></textarea>
+                <small>Paste JSON or YAML content directly</small>
+            </div>
+            <div class="input-content hidden" data-mode="url">
+                <input type="url" name="spec_url" placeholder="https://example.com/openapi.yaml" disabled>
+                <small>Fetch specification from a public URL</small>
+            </div>
+            <input type="hidden" name="input_mode" value="file">
+        </div>
+
+        <div class="form-row">
+            <div class="form-group">
+                <label for="output">Output</label>
+                <select id="output" name="output">
+                    <option value="client">Types and client</option>
+                    <option value="server">Types and server interface</option>
+                    <option value="types">Types only</option>
+                    <option value="all">Types, client, and server</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="packageName">Package name</label>
+                <input type="text" id="packageName" name="packageName" placeholder="api" pattern="[a-z][a-z0-9_]*" maxlength="64" autocapitalize="none" spellcheck="false">
+                <small>Lowercase letters, digits and underscores</small>
+            </div>
+        </div>
+
+        <button type="submit" class="btn">
+            Generate Code
+            <span id="spinner" class="spinner htmx-indicator"></span>
+        </button>
+    </form>
+
+    <div id="result"></div>
+
+    <details class="usage-docs">
+        <summary>How it's done</summary>
+        <div class="docs-content">
+            {{/* Line range covers the GenerateWithOptions call. Update when generate.go changes. */}}
+            {{with emgithubURL "internal/api/generate.go" 127 137}}
+            <script src="{{.}}"></script>
+            {{end}}
+            <p class="docs-links">
+                <a href="https://erraggy.github.io/oastools/packages/generator/" target="_blank" rel="noopener">Full documentation</a>
+                · <a href="https://pkg.go.dev/github.com/erraggy/oastools/generator" target="_blank" rel="noopener">pkg.go.dev</a>
+            </p>
+        </div>
+    </details>
+</section>
+{{end}}

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-oastools-web is a public web application demonstrating the oastools Go toolkit. Users can validate, convert, diff, fix, and join OpenAPI specifications directly in the browser. The application itself is built using oastools' `builder.ServerBuilder`, serving as both a demonstration and dogfooding exercise.
+oastools-web is a public web application demonstrating the oastools Go toolkit. Users can validate, convert, diff, fix, join, overlay, and explore OpenAPI specifications, and generate Go code from them, directly in the browser. The application itself is built using oastools' `builder.ServerBuilder`, serving as both a demonstration and dogfooding exercise.
 
 The main `oastools` library repo is located at `~/code/oastools` (sibling directory).
 
@@ -102,7 +102,7 @@ Environment variables:
 
 ## Security Constraints
 
-- Max file size: 2MB (spec), 500KB (overlay), 1MB each for join (5 max)
+- Max file size: 2MB (spec), 512KB (spec for generate), 500KB (overlay), 1MB each for join (5 max)
 - Request timeout: 30 seconds
 - Rate limit: 60 req/min/IP with burst of 10 (excludes static files)
 - Global concurrent requests: 10

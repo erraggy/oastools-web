@@ -36,11 +36,18 @@ func TestEmbedLineRangesCoverTheirBlock(t *testing.T) {
 			mustContain: []string{"fixer.New()", "f.EnabledFixes = enabledFixes", "f.FixParsed("},
 		},
 		{
-			name:        "join page embeds the joiner configuration and JoinParsed",
+			name:        "join page embeds the joiner configuration and the join call",
 			template:    "../templates/join.html",
 			source:      "join.go",
 			startMarker: "// Configure joiner with collision strategy",
-			mustContain: []string{"joiner.DefaultConfig()", "config.DeduplicationMode", "j.JoinParsed("},
+			mustContain: []string{"joiner.DefaultConfig()", "config.DeduplicationMode", "joiner.WithParsed(parseResults...)", "joiner.JoinWithOptions("},
+		},
+		{
+			name:        "generate page embeds the generator call",
+			template:    "../templates/generate.html",
+			source:      "generate.go",
+			startMarker: "// Generate from the parsed document. Types are always written, since the",
+			mustContain: []string{"generator.GenerateWithOptions(", "generator.WithParsed(*parseResult)", "generator.WithServer("},
 		},
 		{
 			name:        "explore page embeds the parse and walker collection",

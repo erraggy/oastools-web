@@ -209,3 +209,18 @@ async function loadJoinExample(select) {
         select.value = '';
     }
 }
+
+// Copy or download one generated file (generate result). The buttons carry
+// data-file-action; the code is the <code> element of the same file block.
+document.addEventListener('click', function(event) {
+    const button = event.target.closest('[data-file-action]');
+    if (!button) return;
+    const block = button.closest('.generated-file');
+    const code = block ? block.querySelector('pre code') : null;
+    if (!code) return;
+    if (button.dataset.fileAction === 'copy') {
+        copyToClipboard(code.textContent, button);
+    } else {
+        downloadAsFile(code.textContent, button.dataset.fileName || 'generated.go', 'text/plain');
+    }
+});

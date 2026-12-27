@@ -183,6 +183,34 @@ func (h *Handler) registerOperations(srv *builder.ServerBuilder) {
 		builder.WithHandler(h.handleOverlay),
 	)
 
+	// POST /api/generate - generate Go code from an OpenAPI specification
+	srv.AddOperation(http.MethodPost, "/api/generate",
+		builder.WithOperationID("generateCode"),
+		builder.WithSummary("Generate Go code from an OpenAPI specification"),
+		builder.WithDescription("Generates Go types, and optionally a client or server, from an OpenAPI specification."),
+		builder.WithTags("operations"),
+		builder.WithFileParam("spec",
+			builder.WithParamDescription("OpenAPI specification file (JSON or YAML)"),
+			builder.WithParamRequired(true),
+		),
+		builder.WithFormParam("output", "string",
+			builder.WithParamDescription("What to generate: types, client (the default), server or all"),
+		),
+		builder.WithFormParam("packageName", "string",
+			builder.WithParamDescription("Go package name for the generated code (default: api)"),
+		),
+		builder.WithResponse(http.StatusOK, GenerateResponse{},
+			builder.WithResponseDescription("The generated files"),
+		),
+		builder.WithResponse(http.StatusBadRequest, ErrorResponse{},
+			builder.WithResponseDescription("Invalid request or unparseable file"),
+		),
+		builder.WithResponse(http.StatusUnprocessableEntity, ErrorResponse{},
+			builder.WithResponseDescription("Generation failed"),
+		),
+		builder.WithHandler(h.handleGenerate),
+	)
+
 	// POST /api/explore - upload and analyze an OpenAPI specification
 	srv.AddOperation(http.MethodPost, "/api/explore",
 		builder.WithOperationID("exploreUpload"),

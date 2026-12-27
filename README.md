@@ -66,6 +66,12 @@ Analyze spec structure — endpoints, schemas, dependencies. Understand unfamili
 
 ![Explore analysis view](static/img/screen-explore-full.png)
 
+### Generate
+
+Generate Go types, an HTTP client, or a server interface from a spec of up to 512KB, and read, copy, or download the files.
+
+[Deep Dive](https://erraggy.github.io/oastools/packages/generator/) · [pkg.go.dev](https://pkg.go.dev/github.com/erraggy/oastools/generator)
+
 ### Example Specifications
 
 Each page includes a "Load Example" dropdown with curated sample specifications:
@@ -77,6 +83,7 @@ Each page includes a "Load Example" dropdown with curated sample specifications:
 - **Join**: Four microservice specs (Users, Products, Orders, Inventory)
 - **Overlay**: Base spec with three overlay examples
 - **Explore**: Full-featured Petstore with all OpenAPI features
+- **Generate**: Petstore 2.0 and 3.0, the full-featured Petstore, and the Orders API
 
 ## For Go Developers
 

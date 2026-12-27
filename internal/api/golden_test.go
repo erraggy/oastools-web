@@ -102,10 +102,10 @@ func TestGoldenExplore(t *testing.T) {
 }
 
 func runGoldenTests(t *testing.T, tests []goldenTest) {
-	// Change to repo root for testdata paths
-	if err := os.Chdir(findRepoRoot(t)); err != nil {
-		t.Fatalf("failed to change to repo root: %v", err)
-	}
+	// Change to repo root for testdata paths. t.Chdir puts the directory back
+	// when the test ends, so tests that read files beside them still find
+	// them whatever order the tests run in.
+	t.Chdir(findRepoRoot(t))
 
 	cfg := config.Load()
 	handler, err := NewHandler(cfg, "test-version")
