@@ -287,6 +287,11 @@ func TestJoinCollisionStrategyReachesSchemas(t *testing.T) {
 		if !strings.Contains(result, "quantity:") || !strings.Contains(result, "name:") {
 			t.Errorf("rename lost one of the two Product schemas:\n%s", result)
 		}
+		// Each document's operation still answers with its own schema.
+		refs := regexp.MustCompile(`\$ref: '?#/components/schemas/([A-Za-z0-9_.-]+)`).FindAllStringSubmatch(result, -1)
+		if len(refs) != 2 || refs[0][1] == refs[1][1] {
+			t.Errorf("want /products and /stock to reference two different schemas, got %v", refs)
+		}
 	})
 
 	t.Run("first keeps the first schema", func(t *testing.T) {
@@ -483,16 +488,25 @@ func TestJoinAdviceNamesTheSettingThatResolvesTheCollision(t *testing.T) {
 	collision := func(section string) *joiner.CollisionError {
 		return &joiner.CollisionError{Section: section, Key: "k", FirstFile: "a.yaml", SecondFile: "b.yaml", Strategy: joiner.StrategyFailOnCollision}
 	}
+	several := func(section string) error {
+		return &joiner.CollisionsError{Collisions: []*joiner.CollisionError{collision(section), collision(section)}}
+	}
+	// Only a schema can be renamed, and only a path has the path setting.
 	tests := []struct {
-		name     string
-		err      error
-		wantPath bool
+		name       string
+		err        error
+		wantPath   bool
+		wantRename bool
 	}{
 		{name: "one path", err: collision("paths"), wantPath: true},
 		{name: "one webhook", err: collision("webhooks"), wantPath: true},
-		{name: "one schema", err: collision("components.schemas")},
-		{name: "several paths", err: &joiner.CollisionsError{Collisions: []*joiner.CollisionError{collision("paths"), collision("paths")}}, wantPath: true},
-		{name: "several schemas", err: &joiner.CollisionsError{Collisions: []*joiner.CollisionError{collision("components.schemas"), collision("components.schemas")}}},
+		{name: "one schema", err: collision("components.schemas"), wantRename: true},
+		{name: "one OAS 2.0 definition", err: collision("definitions"), wantRename: true},
+		{name: "one response", err: collision("components.responses")},
+		{name: "one OAS 2.0 parameter", err: collision("parameters")},
+		{name: "several paths", err: several("paths"), wantPath: true},
+		{name: "several schemas", err: several("components.schemas"), wantRename: true},
+		{name: "several security schemes", err: several("components.securitySchemes")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -500,9 +514,81 @@ func TestJoinAdviceNamesTheSettingThatResolvesTheCollision(t *testing.T) {
 			if got := strings.Contains(msg, "Path Collision Strategy"); got != tt.wantPath {
 				t.Errorf("names the path setting: %v, want %v: %s", got, tt.wantPath, msg)
 			}
-			if got := strings.Contains(msg, `"Rename"`); got == tt.wantPath {
-				t.Errorf("offers Rename: %v, want %v: %s", got, !tt.wantPath, msg)
+			if got := strings.Contains(msg, `"Rename"`); got != tt.wantRename {
+				t.Errorf("offers Rename: %v, want %v: %s", got, tt.wantRename, msg)
+			}
+			if !strings.Contains(msg, `"First"`) {
+				t.Errorf("does not offer First: %s", msg)
 			}
 		})
 	}
+}
+
+// The result page is rendered from the real templates, since what it says
+// depends on the mode and on what was left out.
+func TestDiffResultPageSaysWhatItShows(t *testing.T) {
+	h, err := NewHandler(config.Load(), "test")
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+	t.Cleanup(h.Stop)
+	added := convertSource30 + `  /status:
+    get:
+      summary: Status
+      responses:
+        "200":
+          description: OK
+`
+	removed := strings.Replace(convertSource30, "  /health:", "  /status:", 1)
+
+	page := func(head string, fields map[string]string) string {
+		req := createMultipartRequestWithFields(t, "/api/diff",
+			map[string][]byte{"base": []byte(convertSource30), "head": []byte(head)}, fields)
+		req.Header.Set("HX-Request", "true")
+		if err := req.ParseMultipartForm(32 << 20); err != nil {
+			t.Fatalf("parse form: %v", err)
+		}
+		resp := h.handleDiff(context.Background(), createHandlerRequest(req))
+		rec := httptest.NewRecorder()
+		if err := resp.WriteTo(rec); err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+		return rec.Body.String()
+	}
+
+	t.Run("hidden informational changes are not called no differences", func(t *testing.T) {
+		shown := page(added, nil)
+		if !strings.Contains(shown, "/status") {
+			t.Fatalf("an added path should be listed by default:\n%s", shown)
+		}
+		hidden := page(added, map[string]string{"includeInfo": "off"})
+		if strings.Contains(hidden, "No differences found") {
+			t.Errorf("with informational changes hidden the page claims the documents do not differ:\n%s", hidden)
+		}
+		if !strings.Contains(hidden, "Informational changes are hidden") {
+			t.Errorf("the page does not say that informational changes are hidden:\n%s", hidden)
+		}
+	})
+
+	t.Run("identical documents have no differences", func(t *testing.T) {
+		if same := page(convertSource30, nil); !strings.Contains(same, "No differences found") {
+			t.Errorf("identical documents:\n%s", same)
+		}
+	})
+
+	t.Run("one breaking change is singular", func(t *testing.T) {
+		got := page(removed, map[string]string{"includeInfo": "off"})
+		if !strings.Contains(got, "1 breaking change<") {
+			t.Errorf("want \"1 breaking change\":\n%s", got)
+		}
+	})
+
+	t.Run("simple mode shows no severity", func(t *testing.T) {
+		got := page(removed, map[string]string{"mode": "simple"})
+		for _, unwanted := range []string{"breaking change", "badge-error", "badge-critical", "stat-breaking"} {
+			if strings.Contains(got, unwanted) {
+				t.Errorf("simple mode shows %q:\n%s", unwanted, got)
+			}
+		}
+	})
 }

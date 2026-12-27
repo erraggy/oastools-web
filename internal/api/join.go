@@ -229,9 +229,14 @@ func strategyComparesSchemas(s joiner.CollisionStrategy) bool {
 	return s == joiner.StrategyDeduplicateEquivalent || s == joiner.StrategyDeduplicateOrRename
 }
 
-// collisionAdvice says how the web UI resolves a collision of names.
+// collisionAdvice says how the web UI resolves a collision of schema names.
 const collisionAdvice = `Change the Collision Strategy to "First" (keep first occurrence) ` +
 	`or "Rename" (append suffix to duplicates) to resolve.`
+
+// componentCollisionAdvice says how the web UI resolves a collision of any
+// other component, which the joiner cannot rename.
+const componentCollisionAdvice = `Change the Collision Strategy to "First" (keep first occurrence) ` +
+	`to resolve. Only schemas can be renamed.`
 
 // pathCollisionAdvice says how the web UI resolves a collision of paths, which
 // have a setting of their own and cannot be renamed.
@@ -240,10 +245,14 @@ const pathCollisionAdvice = `To keep the first document's version of each, open 
 
 // adviceFor returns the advice for a collision in the given section.
 func adviceFor(section string) string {
-	if section == "paths" || section == "webhooks" {
+	switch section {
+	case "paths", "webhooks":
 		return pathCollisionAdvice
+	case "components.schemas", "definitions":
+		return collisionAdvice
+	default:
+		return componentCollisionAdvice
 	}
-	return collisionAdvice
 }
 
 // formatJoinError rewrites joiner errors into user-friendly messages.

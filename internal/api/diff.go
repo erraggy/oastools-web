@@ -14,6 +14,7 @@ import (
 // DiffResponse represents the diff result.
 type DiffResponse struct {
 	Mode        string       `json:"mode"`
+	InfoHidden  bool         `json:"infoHidden"`
 	BaseVersion string       `json:"baseVersion"`
 	HeadVersion string       `json:"headVersion"`
 	Summary     DiffSummary  `json:"summary"`
@@ -108,7 +109,7 @@ func (h *Handler) handleDiff(_ context.Context, req *builder.Request) builder.Re
 	}
 
 	// Build response
-	result := h.buildDiffResponse(baseResult, headResult, diffResult, mode)
+	result := h.buildDiffResponse(baseResult, headResult, diffResult, mode, includeInfo)
 
 	// Content negotiation
 	if wantsHTML(r) {
@@ -121,7 +122,7 @@ func (h *Handler) handleDiff(_ context.Context, req *builder.Request) builder.Re
 // buildDiffResponse reports severities only in breaking mode. Simple mode
 // judges none: the differ leaves each change's severity at its zero value,
 // which reads as "error", so passing it on would call every difference breaking.
-func (h *Handler) buildDiffResponse(baseResult, headResult *parser.ParseResult, diffResult *differ.DiffResult, mode differ.DiffMode) DiffResponse {
+func (h *Handler) buildDiffResponse(baseResult, headResult *parser.ParseResult, diffResult *differ.DiffResult, mode differ.DiffMode, includeInfo bool) DiffResponse {
 	changes := make([]DiffChange, 0, len(diffResult.Changes))
 	judged := mode == differ.ModeBreaking
 
@@ -140,6 +141,7 @@ func (h *Handler) buildDiffResponse(baseResult, headResult *parser.ParseResult, 
 
 	resp := DiffResponse{
 		Mode:        diffModeSimple,
+		InfoHidden:  !includeInfo,
 		BaseVersion: baseResult.Version,
 		HeadVersion: headResult.Version,
 		Summary:     DiffSummary{Total: len(diffResult.Changes)},

@@ -5,7 +5,7 @@
         {{if eq .Mode "simple"}}
         <span class="badge badge-info">{{.Summary.Total}} {{if eq .Summary.Total 1}}difference{{else}}differences{{end}}</span>
         {{else if gt .Summary.Breaking 0}}
-        <span class="badge badge-error">{{.Summary.Breaking}} breaking changes</span>
+        <span class="badge badge-error">{{.Summary.Breaking}} breaking {{if eq .Summary.Breaking 1}}change{{else}}changes{{end}}</span>
         {{else}}
         <span class="badge badge-success">No breaking changes</span>
         {{end}}
@@ -29,7 +29,7 @@
             <dd class="stat-info">{{.Summary.Info}}</dd>
             {{end}}
         </dl>
-        {{if eq .Mode "simple"}}<p class="option-hint">Simple mode lists every difference without judging whether it breaks clients. Choose Breaking mode under Advanced Options for that.</p>{{end}}
+        {{if eq .Mode "simple"}}<p class="option-hint">Simple mode lists each difference it finds without judging whether it breaks clients. Choose Breaking mode under Advanced Options for that.</p>{{end}}
     </div>
 
     {{if .Changes}}
@@ -49,8 +49,11 @@
             {{end}}
         </ul>
     </div>
+    {{else if .InfoHidden}}
+    <p class="option-hint">Nothing to show. Informational changes are hidden, so the specifications may still differ: check "Include informational changes" under Advanced Options to see them.</p>
     {{else}}
     <p class="success-message">No differences found between the specifications.</p>
     {{end}}
+    {{if and .Changes .InfoHidden}}<p class="option-hint">Informational changes are hidden.</p>{{end}}
 </div>
 {{end}}
