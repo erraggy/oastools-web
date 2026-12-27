@@ -15,11 +15,14 @@ import (
 
 // ValidateResponse represents the validation result.
 type ValidateResponse struct {
-	Valid      bool              `json:"valid"`
-	Version    string            `json:"version"`
-	Errors     []ValidationIssue `json:"errors"`
-	Warnings   []ValidationIssue `json:"warnings"`
-	Statistics ValidationStats   `json:"statistics"`
+	Valid bool `json:"valid"`
+	// StructureSkipped says the parser's structure check was switched off, so
+	// Valid speaks for the remaining checks only.
+	StructureSkipped bool              `json:"structureSkipped,omitempty"`
+	Version          string            `json:"version"`
+	Errors           []ValidationIssue `json:"errors"`
+	Warnings         []ValidationIssue `json:"warnings"`
+	Statistics       ValidationStats   `json:"statistics"`
 }
 
 // ValidationIssue represents a single validation error or warning.
@@ -73,7 +76,10 @@ func (h *Handler) handleValidate(_ context.Context, req *builder.Request) builde
 
 	// Parse using oastools
 	parseStart := time.Now()
-	parseResult, err := parser.ParseWithOptions(parser.WithBytes(input.Content))
+	parseResult, err := parser.ParseWithOptions(
+		parser.WithBytes(input.Content),
+		parser.WithValidateStructure(validateStructure),
+	)
 	h.instruments.recordPackageDuration(r.Context(), "parser", parseStart)
 	if err != nil {
 		return h.renderError(r, http.StatusBadRequest, "PARSE_FAILED",
@@ -100,6 +106,7 @@ func (h *Handler) handleValidate(_ context.Context, req *builder.Request) builde
 
 	// Build response
 	result := h.buildValidateResponse(validationResult)
+	result.StructureSkipped = !validateStructure
 
 	// Content negotiation
 	if wantsHTML(r) {

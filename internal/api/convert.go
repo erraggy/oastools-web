@@ -49,6 +49,12 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 	if err := validateTargetVersion(targetVersion); err != nil {
 		return h.renderError(r, http.StatusBadRequest, "INVALID_TARGET", err.Error())
 	}
+	targetVersion = fullTargetVersion(targetVersion)
+
+	// A checked box sends "on"; the hidden field after includeInfo sends "off"
+	// when the box is unchecked, and a client that sends neither gets the default.
+	strict := r.FormValue("strict") == "on"
+	includeInfo := r.FormValue("includeInfo") != "off"
 
 	// Read optional overlay files
 	var preOverlay, postOverlay *overlay.Overlay
@@ -101,6 +107,8 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 	opts := []converter.Option{
 		converter.WithParsed(*parseResult),
 		converter.WithTargetVersion(targetVersion),
+		converter.WithStrictMode(strict),
+		converter.WithIncludeInfo(includeInfo),
 	}
 	if preOverlay != nil {
 		opts = append(opts, converter.WithPreConversionOverlay(preOverlay))
@@ -165,6 +173,22 @@ func validateTargetVersion(version string) error {
 		return nil
 	default:
 		return fmt.Errorf("unsupported version: %s (valid: 2.0, 3.0, 3.1, 3.2)", version)
+	}
+}
+
+// fullTargetVersion gives a version chosen by its minor number the patch number
+// the converter writes into the document: the openapi field is a full version
+// number, so "3.0" on its own is not a value the field can hold.
+func fullTargetVersion(version string) string {
+	switch version {
+	case "3.0":
+		return "3.0.3"
+	case "3.1":
+		return "3.1.0"
+	case "3.2":
+		return "3.2.0"
+	default:
+		return version
 	}
 }
 

@@ -9,7 +9,7 @@
 
     {{if gt .CollisionCount 0}}
     <div class="stats-section">
-        <p><strong>{{.CollisionCount}}</strong> collisions were resolved during merging.</p>
+        <p><strong>{{.CollisionCount}}</strong> {{if eq .CollisionCount 1}}collision was{{else}}collisions were{{end}} resolved during merging.</p>
     </div>
     {{end}}
 

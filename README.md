@@ -54,7 +54,7 @@ Merge multiple specs into one. Useful for microservices consolidation or documen
 
 ### Overlay
 
-Apply RFC-compliant overlay documents to modify specs without touching the original.
+Apply OpenAPI Overlay documents to modify specs without touching the original.
 
 [Deep Dive](https://erraggy.github.io/oastools/packages/overlay/) · [pkg.go.dev](https://pkg.go.dev/github.com/erraggy/oastools/overlay)
 

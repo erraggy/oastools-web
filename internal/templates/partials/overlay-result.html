@@ -3,7 +3,7 @@
     <div class="result-header">
         <h2>Overlay Result</h2>
         {{if gt .ActionsApplied 0}}
-        <span class="badge badge-success">{{.ActionsApplied}} actions applied</span>
+        <span class="badge badge-success">{{.ActionsApplied}} {{if eq .ActionsApplied 1}}action{{else}}actions{{end}} applied</span>
         {{else}}
         <span class="badge badge-info">No actions applied</span>
         {{end}}
@@ -26,7 +26,7 @@
                     <code class="issue-path">{{.Target}}</code>
                 </div>
                 {{if gt .MatchCount 0}}
-                <small>{{.MatchCount}} nodes matched</small>
+                <small>{{.MatchCount}} {{if eq .MatchCount 1}}node{{else}}nodes{{end}} matched</small>
                 {{end}}
             </li>
             {{end}}

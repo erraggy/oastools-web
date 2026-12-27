@@ -345,7 +345,8 @@ footer .version-info {
     color: white;
 }
 
-.badge-error {
+.badge-error,
+.badge-critical {
     background: var(--color-error);
     color: white;
 }
@@ -398,6 +399,11 @@ footer .version-info {
     font-family: monospace;
     font-size: 0.8125rem;
     color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.issue-message {
+    overflow-wrap: anywhere;
 }
 
 .issue-context {
@@ -1659,13 +1665,15 @@ small {
 }
 
 /* ── Issue severity indicators (icon + color differentiation) ── */
-.issue-error {
+.issue-error,
+.issue-critical {
     border-left: 3px solid var(--color-error);
     background: color-mix(in srgb, var(--color-error) 5%, transparent);
     padding-left: 0.75rem;
 }
 
-.issue-error::before {
+.issue-error::before,
+.issue-critical::before {
     content: '\2717 ';
     color: var(--color-error);
     font-weight: 700;

@@ -1,0 +1,19 @@
+{{template "base" .}}
+
+{{define "title"}}Page not found - oastools{{end}}
+
+{{define "content"}}
+<section class="operation-page">
+    <h1>Page not found</h1>
+    <p>There is no page at this address. Pick a tool to carry on:</p>
+    <p>
+        <a href="/validate" class="btn">Validate</a>
+        <a href="/convert" class="btn">Convert</a>
+        <a href="/diff" class="btn">Diff</a>
+        <a href="/fix" class="btn">Fix</a>
+        <a href="/join" class="btn">Join</a>
+        <a href="/overlay" class="btn">Overlay</a>
+        <a href="/explore" class="btn">Explore</a>
+    </p>
+</section>
+{{end}}
