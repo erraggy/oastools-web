@@ -541,8 +541,8 @@ func (g *refGraph) itemUses(item *parser.PathItem, r reach) *itemUses {
 	return uses
 }
 
-// maxShownNameRunes is how much of a path, a parameter name, a status code or
-// a schema name a usage shows. Each is repeated on every row it appears in.
+// maxShownNameRunes is how much of a method, a path, a parameter's name or
+// location, a status code or a schema name a usage shows. Each is repeated on every row it appears in.
 const maxShownNameRunes = 120
 
 // shownName shortens a name to maxShownNameRunes, and marks that it did.
@@ -580,7 +580,7 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 				omitted++
 			default:
 				listed = append(listed, SchemaUsage{
-					Method:       info.Method,
+					Method:       shownName(info.Method),
 					PathTemplate: shownName(info.PathTemplate),
 					Context:      usageContext,
 					Through:      shownName(found.through),
@@ -588,7 +588,7 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 			}
 		}
 		parameterLabel := func(key [2]string) string {
-			return strings.TrimSpace(key[1] + " parameter " + shownName(key[0]))
+			return strings.TrimSpace(shownName(key[1]) + " parameter " + shownName(key[0]))
 		}
 
 		// The operation's own parameters. A body parameter (OAS 2.0) is

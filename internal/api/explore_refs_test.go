@@ -1268,4 +1268,32 @@ components:
 	if got := listedUsages(analysis, "Pet"); !slices.Equal(got, want) {
 		t.Errorf("usages = %+v, want %+v", got, want)
 	}
+
+	// A method of OAS 3.2 and a parameter's location are of any length too.
+	spec = `openapi: 3.2.0
+info:
+  title: Long
+  version: 1.0.0
+paths:
+  /pets:
+    additionalOperations:
+      ` + long + `:
+        parameters:
+          - name: where
+            in: ` + long + `
+            schema:
+              $ref: '#/components/schemas/Pet'
+        responses:
+          "200":
+            description: ok
+components:
+  schemas:
+    Pet:
+      type: object
+`
+	analysis = analysisOf(t, "long-method", spec)
+	want = []SchemaUsage{{Method: short, PathTemplate: "/pets", Context: short + " parameter where"}}
+	if got := listedUsages(analysis, "Pet"); !slices.Equal(got, want) {
+		t.Errorf("usages = %+v, want %+v", got, want)
+	}
 }
