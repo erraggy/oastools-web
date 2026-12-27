@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/erraggy/oastools/builder"
@@ -26,6 +27,17 @@ type ExploreAnalysis struct {
 	Schemas     *walker.SchemaCollector
 	Security    []SecuritySchemeInfo
 	Stats       ExploreStats
+
+	// refs is read from the document when a schema's usages are first asked
+	// for: an analysis is cached and shared between requests.
+	refsOnce sync.Once
+	refs     *refGraph
+}
+
+// references returns the document's reference graph.
+func (a *ExploreAnalysis) references() *refGraph {
+	a.refsOnce.Do(func() { a.refs = newRefGraph(a.ParseResult) })
+	return a.refs
 }
 
 // ExploreStats holds summary statistics for the spec.
@@ -64,7 +76,10 @@ type OAuthFlowInfo struct {
 type SchemaUsage struct {
 	Method       string
 	PathTemplate string
-	Context      string // e.g., "request body", "response 200"
+	Context      string // e.g., "request body", "query parameter limit", "response 200"
+	// Through names the schema that leads to this one, when the place
+	// references this schema only by way of another.
+	Through string
 }
 
 // SecurityUsage represents an operation that uses a security scheme.
@@ -420,9 +435,9 @@ func computeExploreStats(
 		}
 	}
 
-	// Schema counts
+	// Schema counts: the schemas the document names, and those written in place.
+	stats.SchemaCount = len(namedSchemas(result))
 	if schemas != nil {
-		stats.SchemaCount = len(schemas.Components)
 		stats.InlineCount = len(schemas.Inline)
 	}
 
@@ -555,36 +570,32 @@ func (h *Handler) handleExploreSchemaDetail(_ context.Context, req *builder.Requ
 		return builder.Error(http.StatusBadRequest, "Missing hash parameter")
 	}
 
-	name := r.URL.Query().Get("name")
-	if name == "" {
+	// A schema may be named with the empty string, so only a request
+	// without the parameter is refused.
+	if !r.URL.Query().Has("name") {
 		return builder.Error(http.StatusBadRequest, "Missing name parameter")
 	}
+	name := r.URL.Query().Get("name")
 
 	analysis, ok := exploreCache.Get(hash)
 	if !ok {
 		return &cacheExpiredResponse{}
 	}
 
-	// Find schema in components by name
-	var foundSchema *parser.Schema
-	for _, schemaInfo := range analysis.Schemas.Components {
-		if schemaInfo.Name == name {
-			foundSchema = schemaInfo.Schema
-			break
-		}
-	}
-
-	if foundSchema == nil {
+	// A schema written with no value is found, as a nil schema.
+	foundSchema, ok := namedSchemas(analysis.ParseResult)[name]
+	if !ok {
 		return builder.Error(http.StatusNotFound, "Schema not found")
 	}
 
 	// Find usages of this schema
-	usages := findSchemaUsages(analysis, name)
+	usages, omitted := findSchemaUsages(analysis, name)
 
 	data := map[string]any{
-		"Name":   name,
-		"Schema": foundSchema,
-		"UsedIn": usages,
+		"Name":          name,
+		"Schema":        foundSchema,
+		"UsedIn":        usages,
+		"OmittedUsages": omitted,
 	}
 
 	return h.renderHTML("explore_schema_detail", data)
@@ -728,67 +739,24 @@ func formatTypeString(t any) string {
 	return ""
 }
 
-// findSchemaUsages finds the operations whose request body or response is a
-// $ref to the given schema, each place once. A reference from deeper inside
-// (an array's items, a shared response) is not followed. Operations come in
-// document order, and within one the request body, then the responses by
-// status code, then the default response.
-func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsage {
-	var usages []SchemaUsage
-	refSuffix := "/" + schemaName
-	names := func(schema *parser.Schema) bool {
-		return schema != nil && strings.HasSuffix(schema.Ref, refSuffix)
+// maxShownUsages is how many usages a schema's detail lists. A document can
+// make the full list many times its own size (every operation of a path item
+// times every parameter of it), so the rest are counted.
+const maxShownUsages = 200
+
+// findSchemaUsages finds the operations that use the given schema in a
+// request body, a parameter or a response: referenced there, inside a schema
+// written there (an array's items, an allOf member), from a shared response,
+// request body, parameter or header, or through another named schema, which
+// the usage then names. Operations come in order of path, and within one
+// the request body, the parameters, the responses by status code, then the
+// default response. It returns the first maxShownUsages of them and how many
+// more there are. refGraph says which references it does not read.
+func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) (listed []SchemaUsage, omitted int) {
+	if analysis == nil || analysis.Operations == nil {
+		return nil, 0
 	}
-	// A media type written with no value is a nil entry of the map.
-	offers := func(content map[string]*parser.MediaType) bool {
-		for _, mt := range content {
-			if mt != nil && names(mt.Schema) {
-				return true
-			}
-		}
-		return false
-	}
-
-	for _, op := range analysis.Operations.All {
-		add := func(usageContext string) {
-			usages = append(usages, SchemaUsage{
-				Method:       op.Method,
-				PathTemplate: op.PathTemplate,
-				Context:      usageContext,
-			})
-		}
-
-		// OAS 3.x states the body in requestBody, OAS 2.0 in a body parameter.
-		inBody := op.Operation.RequestBody != nil && offers(op.Operation.RequestBody.Content)
-		for _, param := range op.Operation.Parameters {
-			if param != nil && param.In == parser.ParamInBody && names(param.Schema) {
-				inBody = true
-			}
-		}
-		if inBody {
-			add("request body")
-		}
-
-		responses := op.Operation.Responses
-		if responses == nil {
-			continue
-		}
-		// OAS 3.x states a response's schema per media type, OAS 2.0 on the
-		// response itself.
-		inResponse := func(resp *parser.Response) bool {
-			return resp != nil && (names(resp.Schema) || offers(resp.Content))
-		}
-		for _, status := range slices.Sorted(maps.Keys(responses.Codes)) {
-			if inResponse(responses.Codes[status]) {
-				add("response " + status)
-			}
-		}
-		if inResponse(responses.Default) {
-			add("response default")
-		}
-	}
-
-	return usages
+	return analysis.references().usages(analysis.Operations.All, schemaName, maxShownUsages)
 }
 
 // handleExploreSecurityDetail renders the security scheme detail partial.

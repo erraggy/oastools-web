@@ -113,7 +113,7 @@ func TestSchemaUsagesAreListedByStatusCode(t *testing.T) {
 
 	for range orderRuns {
 		got := make([]string, 0, len(want))
-		for _, usage := range findSchemaUsages(analysis, "Pet") {
+		for _, usage := range listedUsages(analysis, "Pet") {
 			got = append(got, usage.Context)
 		}
 		if !slices.Equal(got, want) {
@@ -132,7 +132,7 @@ func usagesOf(t *testing.T, spec, schemaName string) []SchemaUsage {
 	if err != nil {
 		t.Fatalf("failed to collect operations: %v", err)
 	}
-	return findSchemaUsages(&ExploreAnalysis{ParseResult: parseResult, Operations: operations}, schemaName)
+	return listedUsages(&ExploreAnalysis{ParseResult: parseResult, Operations: operations}, schemaName)
 }
 
 func TestSchemaUsages(t *testing.T) {
@@ -211,7 +211,7 @@ components:
 			},
 		},
 		{
-			name: "a parameter outside the body and an operation with no responses are no usage",
+			name: "a parameter outside the body is a usage of its own, and an operation needs no responses",
 			spec: `openapi: 3.0.3
 info:
   title: Elsewhere
@@ -229,7 +229,9 @@ components:
     Pet:
       type: object
 `,
-			want: nil,
+			want: []SchemaUsage{
+				{Method: "get", PathTemplate: "/pets", Context: "query parameter like"},
+			},
 		},
 		{
 			name: "one schema under two media types is one usage",

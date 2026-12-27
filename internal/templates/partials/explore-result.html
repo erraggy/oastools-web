@@ -173,7 +173,7 @@
 {{define "explore_schemas"}}
 <div class="schemas-container">
     <div class="schemas-header">
-        <span class="schemas-count">Component Schemas ({{len .Analysis.Schemas.Components}})</span>
+        <span class="schemas-count">Component Schemas ({{len .Analysis.ComponentSchemas}})</span>
         <span class="inline-count">
             Inline Schemas: {{.Analysis.Stats.InlineCount}}
             {{if gt .Analysis.Stats.InlineCount 0}}
@@ -192,14 +192,15 @@
     <div class="schemas-panel">
         <div class="schemas-list">
             {{$hash := .Analysis.Hash}}
-            {{range .Analysis.Schemas.Components}}
+            {{range .Analysis.ComponentSchemas}}
             <div class="schema-row"
                  hx-get="/api/explore/schema?h={{$hash}}&amp;name={{.Name | urlquery}}"
                  hx-target="#schema-detail"
                  hx-swap="innerHTML">
                 <span class="schema-name">{{.Name}}</span>
-                <span class="type-badge">{{template "schema_type_badge" .Schema}}</span>
-                <span class="schema-preview">{{template "schema_preview" .Schema}}</span>
+                {{/* A schema written with no value has a name and nothing else. */}}
+                {{with .Schema}}<span class="type-badge">{{template "schema_type_badge" .}}</span>
+                <span class="schema-preview">{{template "schema_preview" .}}</span>{{end}}
                 <span class="schema-arrow">→</span>
             </div>
             {{end}}
@@ -285,9 +286,10 @@
 <div class="detail-card" id="schema-{{.Name}}">
     <div class="detail-header">
         <span class="schema-name">{{.Name}}</span>
-        <span class="type-badge">{{template "schema_type_badge" .Schema}}</span>
+        {{with .Schema}}<span class="type-badge">{{template "schema_type_badge" .}}</span>{{end}}
     </div>
 
+    {{if .Schema}}
     {{if .Schema.Description}}
     <p class="detail-description">{{.Schema.Description}}</p>
     {{end}}
@@ -324,6 +326,7 @@
         <ul class="enum-list">{{range .Schema.Enum}}<li><code>{{.}}</code></li>{{end}}</ul>
     </div>
     {{end}}
+    {{end}}
 
     {{if .UsedIn}}
     <div class="detail-section">
@@ -333,10 +336,11 @@
             <li>
                 <span class="method-badge method-{{.Method}}">{{.Method}}</span>
                 <span>{{.PathTemplate}}</span>
-                <span class="usage-context">({{.Context}})</span>
+                <span class="usage-context">({{.Context}}{{if .Through}}, through {{.Through}}{{end}})</span>
             </li>
             {{end}}
         </ul>
+        {{if .OmittedUsages}}<p class="usage-context">and {{.OmittedUsages}} more</p>{{end}}
     </div>
     {{end}}
 </div>

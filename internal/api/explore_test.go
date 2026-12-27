@@ -1419,10 +1419,10 @@ func TestFindSchemaUsages(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			usages := findSchemaUsages(analysis, tt.schemaName)
+			usages := listedUsages(analysis, tt.schemaName)
 
 			if len(usages) != tt.wantCount {
-				t.Errorf("findSchemaUsages(%q) returned %d usages, want %d", tt.schemaName, len(usages), tt.wantCount)
+				t.Errorf("listedUsages(%q) returned %d usages, want %d", tt.schemaName, len(usages), tt.wantCount)
 			}
 
 			if tt.wantUsage != nil && tt.wantCount > 0 {
@@ -1436,7 +1436,7 @@ func TestFindSchemaUsages(t *testing.T) {
 					}
 				}
 				if !found {
-					t.Errorf("findSchemaUsages(%q) did not find expected usage %+v", tt.schemaName, tt.wantUsage)
+					t.Errorf("listedUsages(%q) did not find expected usage %+v", tt.schemaName, tt.wantUsage)
 				}
 			}
 		})
