@@ -211,7 +211,7 @@ components:
 			},
 		},
 		{
-			name: "a parameter outside the body and an operation with no responses are no usage",
+			name: "a parameter outside the body is a usage of its own, and an operation needs no responses",
 			spec: `openapi: 3.0.3
 info:
   title: Elsewhere
@@ -229,7 +229,9 @@ components:
     Pet:
       type: object
 `,
-			want: nil,
+			want: []SchemaUsage{
+				{Method: "get", PathTemplate: "/pets", Context: "parameter like"},
+			},
 		},
 		{
 			name: "one schema under two media types is one usage",

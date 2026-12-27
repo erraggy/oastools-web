@@ -1102,15 +1102,17 @@ small {
 }
 
 /* Schema panel layout - 2 columns like operations */
+/* minmax(0, 1fr): a plain 1fr column grows to fit a row's unbroken preview
+   text, which pushed the page wider than a phone's screen. */
 .schemas-panel {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 1.5rem;
 }
 
 @media (width <= 900px) {
     .schemas-panel {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -1188,6 +1190,7 @@ small {
 
 .schema-preview {
     flex: 1;
+    min-width: 0;
     font-size: 0.8125rem;
     color: var(--color-text-muted);
     overflow: hidden;
