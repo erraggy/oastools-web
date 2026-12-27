@@ -112,6 +112,11 @@ type refGraph struct {
 	// objects that reference each one.
 	referencedBy map[refTarget][]refTarget
 
+	// sharedParameter is the parameter each shared parameter stands for:
+	// itself, or the one its chain of references ends at, and nil when the
+	// chain ends nowhere.
+	sharedParameter map[string]*parser.Parameter
+
 	// itemOf is the path item an operation belongs to.
 	itemOf map[*parser.Operation]*parser.PathItem
 }
@@ -217,7 +222,46 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 			g.referencedBy[target] = append(g.referencedBy[target], component)
 		}
 	}
+	g.resolveSharedParameters()
 	return g
+}
+
+// resolveSharedParameters follows each chain of shared parameters once, and
+// files every parameter on it under where it ends.
+func (g *refGraph) resolveSharedParameters() {
+	g.sharedParameter = make(map[string]*parser.Parameter, len(g.parameters))
+	for name := range g.parameters {
+		var chain []string
+		onChain := make(map[string]bool)
+		var end *parser.Parameter
+		for at := name; ; {
+			if resolved, done := g.sharedParameter[at]; done {
+				end = resolved
+				break
+			}
+			if onChain[at] {
+				break // a circle ends nowhere
+			}
+			onChain[at] = true
+			chain = append(chain, at)
+			param := g.parameters[at]
+			if param == nil {
+				break
+			}
+			if param.Ref == "" {
+				end = param
+				break
+			}
+			target, ok := g.target(param.Ref)
+			if !ok || target.kind != refParameter {
+				break
+			}
+			at = target.name
+		}
+		for _, at := range chain {
+			g.sharedParameter[at] = end
+		}
+	}
 }
 
 // record files the reference written on node, which is of the given kind,
@@ -394,113 +438,231 @@ func (g *refGraph) reachOf(schemaName string) reach {
 }
 
 // parameter returns the parameter an entry of a parameters list stands for:
-// the entry, or the shared parameter its reference leads to, which may be a
-// reference in turn. It is nil for a reference that leads to none.
+// the entry, or the shared parameter its reference leads to. It is nil for a
+// reference that leads to none.
 func (g *refGraph) parameter(entry *parser.Parameter) *parser.Parameter {
-	seen := make(map[string]bool)
-	for entry != nil && entry.Ref != "" {
-		target, ok := g.target(entry.Ref)
-		if !ok || target.kind != refParameter || seen[target.name] {
-			return nil
-		}
-		seen[target.name] = true
-		entry = g.parameters[target.name]
+	if entry == nil || entry.Ref == "" {
+		return entry
 	}
-	return entry
+	target, ok := g.target(entry.Ref)
+	if !ok || target.kind != refParameter {
+		return nil
+	}
+	return g.sharedParameter[target.name]
 }
 
-// usageSite is one place of an operation a schema can be used in.
-type usageSite struct {
-	context string
-	targets []refTarget
+// use is what one place means for the schema asked about.
+type use struct {
+	used bool
+	// through is empty where the place references the schema itself.
+	through string
 }
 
-// sites returns the places of an operation that hold references: the request
-// body, each parameter, each response by status code, then the default
-// response. A path item's parameter counts for the operation unless the
-// operation states one of the same name and location. A response's headers
-// are part of the response.
-func (g *refGraph) sites(op *parser.Operation) []usageSite {
-	body := usageSite{context: "request body"}
-	body.targets = append(body.targets, g.fromSite[refSite{holder: op, body: true}]...)
+// better reports whether u is the use to show when a place has both: a
+// reference to the schema itself, then the first schema on the way by name.
+func (u use) better(other use) bool {
+	if !u.used || !other.used {
+		return u.used
+	}
+	// The empty name of a reference to the schema itself sorts first.
+	return u.through < other.through
+}
 
-	var params []usageSite
-	stated := make(map[[2]string]bool)
-	addParameters := func(holder any, entries []*parser.Parameter) {
-		for _, entry := range entries {
-			param := g.parameter(entry)
-			if param == nil {
-				continue
-			}
-			key := [2]string{param.Name, param.In}
-			if _, isItem := holder.(*parser.PathItem); isItem && stated[key] {
-				continue
-			}
-			stated[key] = true
-			targets := g.fromSite[refSite{holder: holder, param: entry}]
-			if param.In == parser.ParamInBody {
-				body.targets = append(body.targets, targets...)
-				continue
-			}
-			label := strings.TrimSpace(param.In + " parameter " + param.Name)
-			params = append(params, usageSite{context: label, targets: targets})
+// useOf works out what the references of one place mean.
+func (r reach) useOf(targets []refTarget) use {
+	best := use{}
+	for _, target := range targets {
+		found := use{}
+		if r.direct[target] {
+			found = use{used: true}
+		} else if name, ok := r.through[target]; ok {
+			found = use{used: true, through: name}
+		}
+		if found.better(best) {
+			best = found
 		}
 	}
-	addParameters(op, op.Parameters)
-	if item := g.itemOf[op]; item != nil {
-		addParameters(item, item.Parameters)
-	}
-
-	sites := append([]usageSite{body}, params...)
-	if op.Responses == nil {
-		return sites
-	}
-	for _, status := range slices.Sorted(maps.Keys(op.Responses.Codes)) {
-		sites = append(sites, usageSite{
-			context: "response " + status,
-			targets: g.fromSite[refSite{holder: op, response: status}],
-		})
-	}
-	if op.Responses.Default != nil {
-		sites = append(sites, usageSite{
-			context: "response default",
-			targets: g.fromSite[refSite{holder: op, response: "default"}],
-		})
-	}
-	return sites
+	return best
 }
 
-// usages finds where the operations use the named schema. It returns at
-// most limit of them, and how many more there are.
+// parameterUse is a parameter that uses the schema asked about.
+type parameterUse struct {
+	// key is the parameter's name and location, which is what an
+	// operation's parameter replaces a path item's by.
+	key [2]string
+	use use
+}
+
+// itemUses is what a path item's own parameters mean for the schema asked
+// about, worked out once for all the operations under the path item. Only the
+// first parameter of each name and location counts, and only those that use
+// the schema are kept.
+type itemUses struct {
+	// params are the parameters outside the body, in list order.
+	params []parameterUse
+	// bodies are the body parameters, the best use first.
+	bodies []parameterUse
+	// keys holds the key of every entry of params.
+	keys map[[2]string]bool
+}
+
+func (g *refGraph) itemUses(item *parser.PathItem, r reach) *itemUses {
+	uses := &itemUses{keys: make(map[[2]string]bool)}
+	seen := make(map[[2]string]bool)
+	for _, entry := range item.Parameters {
+		param := g.parameter(entry)
+		if param == nil {
+			continue
+		}
+		key := [2]string{param.Name, param.In}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		found := r.useOf(g.fromSite[refSite{holder: item, param: entry}])
+		switch {
+		case !found.used:
+		case param.In == parser.ParamInBody:
+			uses.bodies = append(uses.bodies, parameterUse{key, found})
+		default:
+			uses.params = append(uses.params, parameterUse{key, found})
+			uses.keys[key] = true
+		}
+	}
+	slices.SortStableFunc(uses.bodies, func(a, b parameterUse) int {
+		switch {
+		case a.use.better(b.use):
+			return -1
+		case b.use.better(a.use):
+			return 1
+		}
+		return 0
+	})
+	return uses
+}
+
+// maxShownNameRunes is how much of a path, a parameter name, a status code or
+// a schema name a usage shows. Each is repeated on every row it appears in.
+const maxShownNameRunes = 120
+
+// shownName shortens a name to maxShownNameRunes, and marks that it did.
+func shownName(name string) string {
+	at := 0
+	for i := range name {
+		if at == maxShownNameRunes {
+			return name[:i] + "…"
+		}
+		at++
+	}
+	return name
+}
+
+// usages finds where the operations use the named schema: for each
+// operation the request body, each parameter (its own, then those of its
+// path item that it does not replace by one of the same name and location),
+// each response by status code, then the default response. A response's
+// headers are part of the response. It returns at most limit usages, and how
+// many more there are.
+//
+// The work is bounded by the size of the document and the limit: a path
+// item's parameters are worked out once, and past the limit they are counted
+// without being visited.
 func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string, limit int) (listed []SchemaUsage, omitted int) {
 	r := g.reachOf(schemaName)
+	items := make(map[*parser.PathItem]*itemUses)
 
 	for _, info := range operations {
-		for _, site := range g.sites(info.Operation) {
-			through, used := "", false
-			for _, target := range site.targets {
-				if r.direct[target] {
-					through, used = "", true
-					break
-				}
-				// Reached through another schema: name the first of
-				// those the site leads to, in order of name.
-				if name, ok := r.through[target]; ok && (!used || name < through) {
-					through, used = name, true
-				}
-			}
+		op := info.Operation
+		list := func(usageContext string, found use) {
 			switch {
-			case !used:
+			case !found.used:
 			case len(listed) == limit:
 				omitted++
 			default:
 				listed = append(listed, SchemaUsage{
 					Method:       info.Method,
-					PathTemplate: info.PathTemplate,
-					Context:      site.context,
-					Through:      through,
+					PathTemplate: shownName(info.PathTemplate),
+					Context:      usageContext,
+					Through:      shownName(found.through),
 				})
 			}
+		}
+		parameterLabel := func(key [2]string) string {
+			return strings.TrimSpace(key[1] + " parameter " + shownName(key[0]))
+		}
+
+		// The operation's own parameters. A body parameter (OAS 2.0) is
+		// part of the request body.
+		body := r.useOf(g.fromSite[refSite{holder: op, body: true}])
+		var own []parameterUse
+		stated := make(map[[2]string]bool, len(op.Parameters))
+		for _, entry := range op.Parameters {
+			param := g.parameter(entry)
+			if param == nil {
+				continue
+			}
+			key := [2]string{param.Name, param.In}
+			stated[key] = true
+			found := r.useOf(g.fromSite[refSite{holder: op, param: entry}])
+			if param.In != parser.ParamInBody {
+				own = append(own, parameterUse{key, found})
+			} else if found.better(body) {
+				body = found
+			}
+		}
+
+		var inherited *itemUses
+		if item := g.itemOf[op]; item != nil {
+			if inherited = items[item]; inherited == nil {
+				inherited = g.itemUses(item, r)
+				items[item] = inherited
+			}
+		}
+		if inherited != nil {
+			// The best body parameter the operation does not replace.
+			for _, param := range inherited.bodies {
+				if !stated[param.key] {
+					if param.use.better(body) {
+						body = param.use
+					}
+					break
+				}
+			}
+		}
+
+		list("request body", body)
+		for _, param := range own {
+			list(parameterLabel(param.key), param.use)
+		}
+		if inherited != nil {
+			// How many of the path item's parameters the operation
+			// keeps, so that those past the limit need no visit.
+			kept := len(inherited.params)
+			for key := range stated {
+				if inherited.keys[key] {
+					kept--
+				}
+			}
+			for _, param := range inherited.params {
+				if len(listed) == limit {
+					break
+				}
+				if !stated[param.key] {
+					list(parameterLabel(param.key), param.use)
+					kept--
+				}
+			}
+			omitted += kept
+		}
+
+		if op.Responses == nil {
+			continue
+		}
+		for _, status := range slices.Sorted(maps.Keys(op.Responses.Codes)) {
+			list("response "+shownName(status), r.useOf(g.fromSite[refSite{holder: op, response: status}]))
+		}
+		if op.Responses.Default != nil {
+			list("response default", r.useOf(g.fromSite[refSite{holder: op, response: "default"}]))
 		}
 	}
 	return listed, omitted

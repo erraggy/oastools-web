@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/erraggy/oastools/builder"
+	"github.com/erraggy/oastools/parser"
 )
 
 func analysisOf(t *testing.T, hash, spec string) *ExploreAnalysis {
@@ -544,6 +547,52 @@ paths:
       responses:
         "200":
           description: ok
+  /bodies:
+    parameters:
+      - name: wrapped
+        in: body
+        schema:
+          $ref: '#/definitions/Wrapper'
+      - name: plain
+        in: body
+        schema:
+          $ref: '#/definitions/Target'
+    get:
+      responses:
+        "200":
+          description: the path item's body parameters, the schema itself second
+    post:
+      parameters:
+        - name: first
+          in: body
+          schema:
+            $ref: '#/definitions/Wrapper'
+        - name: second
+          in: body
+          schema:
+            $ref: '#/definitions/Target'
+        - name: plain
+          in: body
+          schema:
+            type: string
+      responses:
+        "200":
+          description: its own body parameters, the schema itself second
+  /inherited:
+    parameters:
+      - name: wrapped
+        in: body
+        schema:
+          $ref: '#/definitions/Wrapper'
+    put:
+      parameters:
+        - name: own
+          in: body
+          schema:
+            $ref: '#/definitions/Target'
+      responses:
+        "200":
+          description: its own names the schema, the path item's leads to it
 parameters:
   PetBody:
     name: pet
@@ -560,6 +609,13 @@ definitions:
     type: object
   Pet:
     type: object
+  Target:
+    type: object
+  Wrapper:
+    type: object
+    properties:
+      target:
+        $ref: '#/definitions/Target'
 `
 	analysis := analysisOf(t, "usages-2", spec)
 
@@ -580,6 +636,16 @@ definitions:
 			want: []SchemaUsage{
 				{Method: "get", PathTemplate: "/pets", Context: "response default"},
 				{Method: "post", PathTemplate: "/pets", Context: "request body"},
+			},
+		},
+		{
+			// A body stated in several parameters is one request body,
+			// and a reference to the schema itself is the one shown.
+			schema: "Target",
+			want: []SchemaUsage{
+				{Method: "get", PathTemplate: "/bodies", Context: "request body"},
+				{Method: "post", PathTemplate: "/bodies", Context: "request body"},
+				{Method: "put", PathTemplate: "/inherited", Context: "request body"},
 			},
 		},
 	}
@@ -730,6 +796,20 @@ paths:
       - $ref: '#/components/parameters/Chain'
       - $ref: '#/components/parameters/Circle'
       - $ref: '#/components/parameters/Missing'
+      - $ref: '#/components/parameters/Blank'
+      - $ref: '#/components/parameters/Odd'
+      - name: limit
+        in: query
+        schema:
+          $ref: '#/components/schemas/Tag'
+      - name: twice
+        in: query
+        schema:
+          type: string
+      - name: twice
+        in: query
+        schema:
+          $ref: '#/components/schemas/Tag'
     get:
       parameters:
         - name: page
@@ -765,6 +845,14 @@ components:
         $ref: '#/components/schemas/Tag'
     Circle:
       $ref: '#/components/parameters/Circle'
+    Blank:
+    Odd:
+      $ref: '#/components/schemas/Limit'
+    Limit:
+      name: limit
+      in: query
+      schema:
+        $ref: '#/components/schemas/Tag'
   responses:
     WithHeader:
       description: a shared response whose header is shared too
@@ -772,15 +860,22 @@ components:
         X-Tag:
           $ref: '#/components/headers/Again'
   schemas:
+    Limit:
+      type: integer
     Tag:
       type: string
 `
 	analysis := analysisOf(t, "shared", spec)
 	want := []SchemaUsage{
 		// GET states its own query parameter named page, which replaces the
-		// path item's; PUT's is a header, so both count there.
+		// path item's; PUT's is a header, so both count there. Odd references
+		// a schema named as a parameter is, so it is no parameter and does
+		// not stand in the way of limit. The first of two parameters named
+		// twice is the one that counts.
+		{Method: "get", PathTemplate: "/chained", Context: "query parameter limit"},
 		{Method: "put", PathTemplate: "/chained", Context: "header parameter page"},
 		{Method: "put", PathTemplate: "/chained", Context: "query parameter page"},
+		{Method: "put", PathTemplate: "/chained", Context: "query parameter limit"},
 		{Method: "get", PathTemplate: "/direct", Context: "response 200"},
 		{Method: "get", PathTemplate: "/nested", Context: "response 200"},
 	}
@@ -824,6 +919,18 @@ components:
 	}
 }
 
+// allocatedBytes returns how much memory a call allocates. A map that grows
+// counts for little as a number of allocations, so the cost tests measure
+// bytes.
+func allocatedBytes(call func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	call()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
 // manyResponses is one operation whose n responses all reference one shared
 // response, which names n schemas.
 func manyResponses(n int) string {
@@ -849,17 +956,17 @@ func manyResponses(n int) string {
 // cost sixteen times as much, and minutes for a document under the upload
 // limit.
 func TestSchemaUsagesCostGrowsWithTheDocument(t *testing.T) {
-	cost := func(n int) float64 {
+	cost := func(n int) uint64 {
 		analysis := analysisOf(t, fmt.Sprintf("many-%d", n), manyResponses(n))
 		listedUsages(analysis, "Lone") // reads the document's references once
-		return testing.AllocsPerRun(3, func() {
+		return allocatedBytes(func() {
 			listedUsages(analysis, "Lone")
 			listedUsages(analysis, "S0")
 		})
 	}
 	small, large := cost(100), cost(400)
 	if large > 8*small {
-		t.Errorf("400 responses cost %.0f allocations and 100 cost %.0f: more than 8 times as many", large, small)
+		t.Errorf("400 responses cost %d bytes and 100 cost %d: more than 8 times as much", large, small)
 	}
 }
 
@@ -980,5 +1087,185 @@ components:
 		if got := listedUsages(analysis, "Target"); !slices.Equal(got, want) {
 			t.Fatalf("usages = %+v, want %+v", got, want)
 		}
+	}
+}
+
+// manyItemParameters is one path item with n parameters, each a usage of
+// Pet, and n operations that inherit them (OAS 3.2 additionalOperations).
+func manyItemParameters(n int) string {
+	return itemParameters(n, "")
+}
+
+// itemParameters is manyItemParameters with something more written in each
+// operation.
+func itemParameters(n int, inOperation string) string {
+	var spec strings.Builder
+	spec.WriteString("openapi: 3.2.0\ninfo:\n  title: Many\n  version: 1.0.0\npaths:\n  /many:\n    parameters:\n")
+	for i := range n {
+		fmt.Fprintf(&spec, "      - name: p%d\n        in: query\n        schema:\n          $ref: '#/components/schemas/Pet'\n", i)
+	}
+	spec.WriteString("    additionalOperations:\n")
+	for i := range n {
+		fmt.Fprintf(&spec, "      M%d:\n%s        responses:\n          \"200\":\n            description: ok\n", i, inOperation)
+	}
+	spec.WriteString("components:\n  schemas:\n    Pet:\n      type: object\n")
+	return spec.String()
+}
+
+// manyChainedParameters is one operation with n parameter entries, each
+// entering a chain of n shared parameters at its start.
+func manyChainedParameters(n int) string {
+	var spec strings.Builder
+	spec.WriteString("openapi: 3.0.3\ninfo:\n  title: Many\n  version: 1.0.0\npaths:\n  /many:\n    get:\n      parameters:\n")
+	for range n {
+		spec.WriteString("        - $ref: '#/components/parameters/P0'\n")
+	}
+	spec.WriteString("      responses:\n        \"200\":\n          description: ok\ncomponents:\n  parameters:\n")
+	for i := range n - 1 {
+		fmt.Fprintf(&spec, "    P%d:\n      $ref: '#/components/parameters/P%d'\n", i, i+1)
+	}
+	fmt.Fprintf(&spec, "    P%d:\n      name: last\n      in: query\n      schema:\n        $ref: '#/components/schemas/Pet'\n", n-1)
+	spec.WriteString("  schemas:\n    Pet:\n      type: object\n")
+	return spec.String()
+}
+
+// What a path item's parameters mean for a schema is worked out once for the
+// path item, not once for each operation under it, and a chain of shared
+// parameters is followed once, not once for each entry that enters it. Each
+// was the number of operations, or entries, times as much work.
+func TestSchemaUsagesCostOfParametersGrowsWithTheDocument(t *testing.T) {
+	shapes := []struct {
+		name string
+		spec func(int) string
+	}{
+		{name: "a path item's parameters under many operations", spec: manyItemParameters},
+		{name: "many entries into one chain of shared parameters", spec: manyChainedParameters},
+	}
+
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			cost := func(n int) uint64 {
+				analysis := analysisOf(t, "many-parameters", shape.spec(n))
+				// Reading the document's references is counted too.
+				return allocatedBytes(func() { listedUsages(analysis, "Pet") })
+			}
+			small, large := cost(100), cost(400)
+			if large > 8*small {
+				t.Errorf("400 cost %d bytes and 100 cost %d: more than 8 times as much", large, small)
+			}
+		})
+	}
+}
+
+func TestSchemaUsagesCountEveryInheritedParameter(t *testing.T) {
+	const n = 30
+	analysis := analysisOf(t, "inherited", manyItemParameters(n))
+	usages, omitted := findSchemaUsages(analysis, "Pet")
+	if len(usages) != maxShownUsages || omitted != n*n-maxShownUsages {
+		t.Errorf("listed %d and omitted %d, want %d and %d", len(usages), omitted, maxShownUsages, n*n-maxShownUsages)
+	}
+	// Operations in order of method name, each with the parameters in the
+	// order the path item lists them.
+	want := []SchemaUsage{
+		{Method: "M0", PathTemplate: "/many", Context: "query parameter p0"},
+		{Method: "M0", PathTemplate: "/many", Context: "query parameter p1"},
+	}
+	if !slices.Equal(usages[:2], want) {
+		t.Errorf("first usages = %+v, want %+v", usages[:2], want)
+	}
+
+	// Each operation states its own p0 and p1, which use no schema, so it
+	// keeps the other 28 of the path item's.
+	const ownParameters = `        parameters:
+          - name: p0
+            in: query
+            schema:
+              type: string
+          - name: p1
+            in: query
+            schema:
+              type: string
+          - name: p1
+            in: header
+            schema:
+              type: string
+`
+	analysis = analysisOf(t, "replaced", itemParameters(n, ownParameters))
+	usages, omitted = findSchemaUsages(analysis, "Pet")
+	if len(usages) != maxShownUsages || omitted != n*(n-2)-maxShownUsages {
+		t.Errorf("listed %d and omitted %d, want %d and %d", len(usages), omitted, maxShownUsages, n*(n-2)-maxShownUsages)
+	}
+	if first := (SchemaUsage{Method: "M0", PathTemplate: "/many", Context: "query parameter p2"}); usages[0] != first {
+		t.Errorf("first usage = %+v, want %+v", usages[0], first)
+	}
+}
+
+// A chain of shared parameters is followed once however many of its members
+// are asked about. Following it from each member anew is the square of its
+// length in steps, which at this length is minutes and allocates little, so
+// this test measures time, with a wide margin.
+func TestSharedParameterChainIsFollowedOnce(t *testing.T) {
+	const n = 40000
+	g := &refGraph{
+		pointers:   map[string]refKind{"#/components/parameters/": refParameter},
+		parameters: make(map[string]*parser.Parameter, n),
+	}
+	for i := range n - 1 {
+		g.parameters[fmt.Sprintf("P%d", i)] = &parser.Parameter{Ref: fmt.Sprintf("#/components/parameters/P%d", i+1)}
+	}
+	last := &parser.Parameter{Name: "last", In: "query"}
+	g.parameters[fmt.Sprintf("P%d", n-1)] = last
+
+	start := time.Now()
+	g.resolveSharedParameters()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("following a chain of %d shared parameters took %v", n, took)
+	}
+	for _, name := range []string{"P0", fmt.Sprintf("P%d", n/2), fmt.Sprintf("P%d", n-1)} {
+		if g.sharedParameter[name] != last {
+			t.Errorf("%s does not stand for the last parameter of the chain", name)
+		}
+	}
+}
+
+// A usage row repeats the path, the place and the schema on the way, so a
+// name of any length would be repeated on every row.
+func TestSchemaUsagesShortenALongName(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	spec := `openapi: 3.0.3
+info:
+  title: Long
+  version: 1.0.0
+paths:
+  /` + long + `:
+    get:
+      parameters:
+        - name: ` + long + `
+          in: query
+          schema:
+            $ref: '#/components/schemas/` + long + `'
+      responses:
+        ` + long + `:
+          description: a status code of any length
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pet'
+components:
+  schemas:
+    ` + long + `:
+      $ref: '#/components/schemas/Pet'
+    Pet:
+      type: object
+`
+	analysis := analysisOf(t, "long", spec)
+	short := strings.Repeat("é", maxShownNameRunes) + "…"
+	path := "/" + strings.Repeat("é", maxShownNameRunes-1) + "…"
+	want := []SchemaUsage{
+		{Method: "get", PathTemplate: path, Context: "query parameter " + short, Through: short},
+		{Method: "get", PathTemplate: path, Context: "response " + short},
+	}
+	if got := listedUsages(analysis, "Pet"); !slices.Equal(got, want) {
+		t.Errorf("usages = %+v, want %+v", got, want)
 	}
 }

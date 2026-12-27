@@ -748,7 +748,7 @@ const maxShownUsages = 200
 // request body, a parameter or a response: referenced there, inside a schema
 // written there (an array's items, an allOf member), from a shared response,
 // request body, parameter or header, or through another named schema, which
-// the usage then names. Operations come in document order, and within one
+// the usage then names. Operations come in order of path, and within one
 // the request body, the parameters, the responses by status code, then the
 // default response. It returns the first maxShownUsages of them and how many
 // more there are. refGraph says which references it does not read.
