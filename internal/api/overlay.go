@@ -21,7 +21,13 @@ type OverlayResponse struct {
 	Changes        []OverlayChange `json:"changes"`
 	Result         string          `json:"result"`
 	Format         string          `json:"format"`
+	// KeysSorted reports that Result is too large to be put in document
+	// order, so each object's keys are in alphabetical order.
+	KeysSorted bool `json:"keysSorted,omitempty"`
 }
+
+// maxReorderBytes is the largest overlay result put in document order.
+const maxReorderBytes = 512 << 10
 
 // OverlayChange represents a single overlay change that was applied.
 type OverlayChange struct {
@@ -129,10 +135,16 @@ func (h *Handler) handleOverlay(_ context.Context, req *builder.Request) builder
 			"failed to serialize overlay result")
 	}
 
-	output = inDocumentOrder(output, format)
+	// Reordering reads and writes the result several times over, so a large
+	// one keeps the sorted keys it came with, and the page says so.
+	keysSorted := len(output) > maxReorderBytes
+	if !keysSorted {
+		output = inDocumentOrder(output, format)
+	}
 
 	// Build response
 	result := h.buildOverlayResponse(parseResult, applyResult, output, format)
+	result.KeysSorted = keysSorted
 
 	// Content negotiation
 	if wantsHTML(r) {

@@ -251,6 +251,40 @@ func TestOverlayResultKeepsTheDocumentInItsUsualOrder(t *testing.T) {
 	}
 }
 
+// A result over the limit is not reordered, and the response says so.
+func TestALargeOverlayResultKeepsItsSortedKeys(t *testing.T) {
+	h := newTestHandler(t)
+	run := func(padding int) OverlayResponse {
+		spec := convertSource30 + "x-padding: " + strings.Repeat("a", padding) + "\n"
+		req := createMultipartRequestWithFields(t, "/api/overlay",
+			map[string][]byte{"spec": []byte(spec), "overlay": []byte(strings.Replace(titleOverlay, "TITLE", "Changed", 1))}, nil)
+		if err := req.ParseMultipartForm(32 << 20); err != nil {
+			t.Fatalf("parse form: %v", err)
+		}
+		body, ok := h.handleOverlay(context.Background(), createHandlerRequest(req)).Body().(OverlayResponse)
+		if !ok {
+			t.Fatal("body is not an OverlayResponse")
+		}
+		return body
+	}
+	small := run(100)
+	if small.KeysSorted || !strings.HasPrefix(small.Result, "openapi:") {
+		t.Errorf("a small result: keysSorted %v, starts %q", small.KeysSorted, small.Result[:20])
+	}
+	large := run(maxReorderBytes)
+	if !large.KeysSorted || !strings.HasPrefix(large.Result, "info:") {
+		t.Errorf("a large result: keysSorted %v, starts %q", large.KeysSorted, large.Result[:20])
+	}
+	page := h.renderHTML("overlay-result.html", large)
+	if html, _ := page.Body().(string); !strings.Contains(html, "alphabetical order") {
+		t.Error("the page does not say the keys are in alphabetical order")
+	}
+	page = h.renderHTML("overlay-result.html", small)
+	if html, _ := page.Body().(string); strings.Contains(html, "alphabetical order") {
+		t.Error("the page says the keys of a small result are in alphabetical order")
+	}
+}
+
 func TestConvertStrictRefusalNamesTheIssues(t *testing.T) {
 	h, err := NewHandler(config.Load(), "test")
 	if err != nil {

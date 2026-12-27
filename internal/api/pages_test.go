@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/erraggy/oastools-web/internal/config"
 )
@@ -114,12 +116,17 @@ func TestGenerateWritesTheFilesOfTheChosenOutput(t *testing.T) {
 			if got.Types != 3 {
 				t.Errorf("types %d, want the example's 3 schemas", got.Types)
 			}
-			wantMethods := 0
-			if tt.output == "" || tt.output == "client" || tt.output == "all" {
-				wantMethods = 4
-			}
-			if got.ClientMethods != wantMethods {
-				t.Errorf("client methods %d, want %d", got.ClientMethods, wantMethods)
+			// The count is the generator's own. For a server alone it
+			// differs between library releases, so it is not held here.
+			switch tt.output {
+			case "types":
+				if got.Operations != 0 {
+					t.Errorf("operations %d, want 0 for types alone", got.Operations)
+				}
+			case "", "client", "all":
+				if got.Operations != 4 {
+					t.Errorf("operations %d, want the example's 4", got.Operations)
+				}
 			}
 		})
 	}
@@ -149,6 +156,22 @@ func TestGeneratePackageName(t *testing.T) {
 		if msg := errorMessage(t, body); !strings.Contains(msg, `"`+name+`"`) {
 			t.Errorf("package %q: message %q does not name it", name, msg)
 		}
+	}
+	// The name is written into every file, so its length is bounded, and the
+	// refusal does not carry the whole of a long one back.
+	if status, _ := generateWith(t, h, petstoreExample(t), map[string]string{"packageName": strings.Repeat("a", maxPackageNameBytes)}); status != http.StatusOK {
+		t.Errorf("a name of %d letters: status %d, want 200", maxPackageNameBytes, status)
+	}
+	status, body := generateWith(t, h, petstoreExample(t), map[string]string{"packageName": strings.Repeat("a", maxPackageNameBytes+1)})
+	if status != http.StatusBadRequest {
+		t.Fatalf("a name of %d letters: status %d, want 400", maxPackageNameBytes+1, status)
+	}
+	if msg := errorMessage(t, body); len(msg) > 300 || !strings.Contains(msg, "at most 64") {
+		t.Errorf("message %q, want the limit named", msg)
+	}
+	status, body = generateWith(t, h, petstoreExample(t), map[string]string{"packageName": "a" + strings.Repeat("é", 5000)})
+	if msg := errorMessage(t, body); status != http.StatusBadRequest || len(msg) > 300 || !utf8.ValidString(msg) {
+		t.Errorf("status %d, message of %d bytes, want a short refusal in valid UTF-8", status, len(msg))
 	}
 	for name, want := range map[string]string{"": "api", "  ": "api", "petstore2": "petstore2", " pet_store ": "pet_store"} {
 		status, body := generateWith(t, h, petstoreExample(t), map[string]string{"packageName": name})
@@ -239,42 +262,21 @@ func TestGenerateFormatsTheFilesWhereNoGoCommandIs(t *testing.T) {
 			t.Errorf("%s is not gofmt formatted", f.Name)
 		}
 	}
-	notes := 0
-	for _, issue := range got.Issues {
-		if strings.Contains(issue.Message, "failed to format") || strings.Contains(issue.Message, goCommandMissing) {
-			t.Errorf("a note says formatting failed for a file that is formatted: %+v", issue)
-		}
-		if issue.Message == formattedWithoutToolchain {
-			notes++
-			if issue.Severity != "info" || !strings.HasSuffix(issue.Path, ".go") {
-				t.Errorf("note %+v, want an info note on a Go file", issue)
-			}
-		}
-	}
-	if notes == 0 {
-		t.Errorf("no note says the import pass did not run: %+v", got.Issues)
+	if len(got.Issues) != 1 || got.Issues[0] != (GenerateIssue{Severity: "warning", Message: noToolchainNote}) {
+		t.Errorf("notes %+v, want the one note that the import pass did not run", got.Issues)
 	}
 }
 
-func TestShownIssue(t *testing.T) {
-	formatted := map[string]bool{"client.go": true}
-	missing := "failed to format generated code: err: " + goCommandMissing + ", not found"
-	tests := []struct {
-		name string
-		in   GenerateIssue
-		want GenerateIssue
-	}{
-		{"the go command is missing and the file was formatted here",
-			GenerateIssue{"warning", "client.go", missing}, GenerateIssue{"info", "client.go", formattedWithoutToolchain}},
-		{"the go command is missing and the file could not be formatted here",
-			GenerateIssue{"warning", "server.go", missing}, GenerateIssue{"warning", "server.go", missing}},
-		{"another note on a file formatted here",
-			GenerateIssue{"warning", "client.go", "failed to format generated code: syntax error"}, GenerateIssue{"warning", "client.go", "failed to format generated code: syntax error"}},
+// With a toolchain the generator's own notes are shown and no other.
+func TestGenerateAddsNoNoteWhereTheGoCommandIs(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command on PATH")
 	}
-	for _, tt := range tests {
-		if got := shownIssue(tt.in, formatted); got != tt.want {
-			t.Errorf("%s: got %+v, want %+v", tt.name, got, tt.want)
-		}
+	h := newTestHandler(t)
+	_, body := generateWith(t, h, petstoreExample(t), map[string]string{"output": "all"})
+	got, _ := body.(GenerateResponse)
+	if len(got.Issues) != 0 {
+		t.Errorf("notes %+v, want none for the example", got.Issues)
 	}
 }
 
@@ -296,8 +298,22 @@ func TestGenerateListsTheFirstHundredNotes(t *testing.T) {
 	if got.Issues[0].Path != "components.schemas.U000" {
 		t.Errorf("first note is at %q, want the first schema", got.Issues[0].Path)
 	}
+
+	// The toolchain note comes first and takes none of the hundred places,
+	// and the generator's warning for each file it stands for takes none.
+	t.Setenv("PATH", t.TempDir())
+	_, body = generateWith(t, h, doc.String(), map[string]string{"output": "all"})
+	got, _ = body.(GenerateResponse)
+	if len(got.Issues) != maxShownIssues+1 || got.OmittedIssues != 30 || got.Issues[0].Message != noToolchainNote || got.Issues[1].Path != "components.schemas.U000" {
+		t.Errorf("without a toolchain: listed %d notes, counted %d more, first %+v", len(got.Issues), got.OmittedIssues, got.Issues[0])
+	}
+	for _, issue := range got.Issues {
+		if strings.Contains(issue.Message, goCommandMissing) {
+			t.Errorf("the generator's per-file warning is listed beside the note that stands for it: %+v", issue)
+		}
+	}
 	page := h.renderHTML("generate-result.html", got)
-	if html, _ := page.Body().(string); !strings.Contains(html, "30 more notes are not shown") {
+	if html, _ := page.Body().(string); !strings.Contains(html, "30 more notes are not shown") || !strings.Contains(html, "101+ notes") {
 		t.Error("the page does not say that 30 notes are not shown")
 	}
 }
@@ -351,7 +367,7 @@ func TestGenerateResultPage(t *testing.T) {
 	req.Header.Set("HX-Request", "true")
 	resp := h.handleGenerate(context.Background(), createHandlerRequest(req))
 	html, _ := resp.Body().(string)
-	for _, want := range []string{"types.go", "client.go", "package api", "language-go", "4 client methods", "3 types"} {
+	for _, want := range []string{"types.go", "client.go", "package api", "language-go", "4 operations", "3 types"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("result page lacks %q", want)
 		}

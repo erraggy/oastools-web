@@ -566,7 +566,6 @@ pre code.hljs {
 /* URL input styling */
 .form-group input[type="url"],
 .form-group input[type="text"],
-.form-group input[type="number"],
 .input-content input[type="url"] {
     width: 100%;
     padding: 0.75rem;

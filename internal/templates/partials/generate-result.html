@@ -3,14 +3,14 @@
     <div class="result-header">
         <h2>Generated Code</h2>
         <span class="badge badge-success">{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}</span>
-        {{if .Issues}}<span class="badge badge-warning">{{len .Issues}} note{{if ne (len .Issues) 1}}s{{end}}</span>{{end}}
+        {{if .Issues}}<span class="badge badge-warning">{{len .Issues}}{{if .OmittedIssues}}+{{end}} note{{if or .OmittedIssues (ne (len .Issues) 1)}}s{{end}}</span>{{end}}
     </div>
 
     <p class="version-info">
         OpenAPI Version: <strong>{{.Version}}</strong>
         · package <strong>{{.PackageName}}</strong>
-        · {{.Types}} type{{if ne .Types 1}}s{{end}}{{if .ClientMethods}}
-        · {{.ClientMethods}} client method{{if ne .ClientMethods 1}}s{{end}}{{end}}
+        · {{.Types}} type{{if ne .Types 1}}s{{end}}{{if .Operations}}
+        · {{.Operations}} operation{{if ne .Operations 1}}s{{end}}{{end}}
     </p>
 
     {{if .OmittedFiles}}
@@ -23,7 +23,7 @@
         <ul class="issue-list">
             {{range .Issues}}
             <li class="issue-item issue-{{if eq .Severity "info"}}info{{else if eq .Severity "warning"}}warning{{else}}error{{end}}">
-                <code class="issue-path">{{.Path}}</code>
+                {{if .Path}}<code class="issue-path">{{.Path}}</code>{{end}}
                 <p class="issue-message">{{.Message}}</p>
             </li>
             {{end}}

@@ -36,6 +36,7 @@
     <p class="success-message">No overlay actions matched any targets in the specification.</p>
     {{end}}
 
+    {{if .KeysSorted}}<p class="option-hint">This result is over 512 KB, so the keys of each object are in alphabetical order rather than the usual document order. Nothing else differs.</p>{{end}}
     <div class="output-section">
         <div class="output-header">
             <h3>Modified Specification</h3>

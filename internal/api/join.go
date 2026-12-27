@@ -237,7 +237,7 @@ var keptFirstKinds = []string{
 // preOverlayCollisionNote stands in for the names when a pre-join overlay ran:
 // it can add or remove a component, so the names in the uploaded documents are
 // not the ones that met.
-const preOverlayCollisionNote = "A pre-join overlay ran, so the names that collided are not listed: where two documents declare a response, parameter or other component that is not a schema under one name, the first one is kept and references from the other documents point at it"
+const preOverlayCollisionNote = "A pre-join overlay ran, so components other than schemas that share a name are not listed here: where two documents declare a response, parameter or other component that is not a schema under one name, the first one is kept and references from the other documents point at it"
 
 // keptFirstComponents names each component, other than a schema, that more
 // than one document declares. The joiner keeps the first of them and counts a
