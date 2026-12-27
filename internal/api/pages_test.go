@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"net/http"
@@ -12,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/erraggy/oastools-web/internal/config"
-	"github.com/erraggy/oastools/httpvalidator"
 )
 
 // petstoreExample is the example the new pages offer first.
@@ -216,6 +217,99 @@ func TestGenerateRefusalNamesTheParseErrors(t *testing.T) {
 	}
 }
 
+// The site's server has no Go toolchain, where the generator leaves a file
+// unformatted and warns that the go command is required.
+func TestGenerateFormatsTheFilesWhereNoGoCommandIs(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	h := newTestHandler(t)
+	status, body := generateWith(t, h, petstoreExample(t), map[string]string{"output": "all"})
+	got, ok := body.(GenerateResponse)
+	if status != http.StatusOK || !ok {
+		t.Fatalf("status %d, body %+v", status, body)
+	}
+	for _, f := range got.Files {
+		if !strings.HasSuffix(f.Name, ".go") {
+			continue
+		}
+		formatted, err := format.Source([]byte(f.Content))
+		if err != nil {
+			t.Fatalf("%s: %v", f.Name, err)
+		}
+		if string(formatted) != f.Content {
+			t.Errorf("%s is not gofmt formatted", f.Name)
+		}
+	}
+	notes := 0
+	for _, issue := range got.Issues {
+		if strings.Contains(issue.Message, "failed to format") || strings.Contains(issue.Message, goCommandMissing) {
+			t.Errorf("a note says formatting failed for a file that is formatted: %+v", issue)
+		}
+		if issue.Message == formattedWithoutToolchain {
+			notes++
+			if issue.Severity != "info" || !strings.HasSuffix(issue.Path, ".go") {
+				t.Errorf("note %+v, want an info note on a Go file", issue)
+			}
+		}
+	}
+	if notes == 0 {
+		t.Errorf("no note says the import pass did not run: %+v", got.Issues)
+	}
+}
+
+func TestShownIssue(t *testing.T) {
+	formatted := map[string]bool{"client.go": true}
+	missing := "failed to format generated code: err: " + goCommandMissing + ", not found"
+	tests := []struct {
+		name string
+		in   GenerateIssue
+		want GenerateIssue
+	}{
+		{"the go command is missing and the file was formatted here",
+			GenerateIssue{"warning", "client.go", missing}, GenerateIssue{"info", "client.go", formattedWithoutToolchain}},
+		{"the go command is missing and the file could not be formatted here",
+			GenerateIssue{"warning", "server.go", missing}, GenerateIssue{"warning", "server.go", missing}},
+		{"another note on a file formatted here",
+			GenerateIssue{"warning", "client.go", "failed to format generated code: syntax error"}, GenerateIssue{"warning", "client.go", "failed to format generated code: syntax error"}},
+	}
+	for _, tt := range tests {
+		if got := shownIssue(tt.in, formatted); got != tt.want {
+			t.Errorf("%s: got %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestGenerateListsTheFirstHundredNotes(t *testing.T) {
+	var doc strings.Builder
+	doc.WriteString("openapi: \"3.0.3\"\ninfo:\n  title: Unions\n  version: \"1\"\npaths: {}\ncomponents:\n  schemas:\n")
+	for i := range 130 {
+		fmt.Fprintf(&doc, "    U%03d:\n      oneOf:\n        - type: string\n        - type: integer\n", i)
+	}
+	h := newTestHandler(t)
+	status, body := generateWith(t, h, doc.String(), map[string]string{"output": "types"})
+	got, ok := body.(GenerateResponse)
+	if status != http.StatusOK || !ok {
+		t.Fatalf("status %d, body %+v", status, body)
+	}
+	if len(got.Issues) != maxShownIssues || got.OmittedIssues != 30 {
+		t.Errorf("listed %d notes and counted %d more, want %d and 30", len(got.Issues), got.OmittedIssues, maxShownIssues)
+	}
+	if got.Issues[0].Path != "components.schemas.U000" {
+		t.Errorf("first note is at %q, want the first schema", got.Issues[0].Path)
+	}
+	page := h.renderHTML("generate-result.html", got)
+	if html, _ := page.Body().(string); !strings.Contains(html, "30 more notes are not shown") {
+		t.Error("the page does not say that 30 notes are not shown")
+	}
+}
+
+func TestGenerateRefusesADocumentOverItsLimit(t *testing.T) {
+	h := newTestHandler(t)
+	big := petstoreExample(t) + "x-padding: " + strings.Repeat("a", maxGenerateSpecBytes) + "\n"
+	if status, _ := generateWith(t, h, big, nil); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("status %d, want 413 for a document over %d bytes", status, maxGenerateSpecBytes)
+	}
+}
+
 func TestShownWithinKeepsWholeFilesUntilTheLimit(t *testing.T) {
 	files := []GeneratedFile{
 		{Name: "a.go", Content: "aaaa\n", Bytes: 5, Lines: 1},
@@ -283,249 +377,11 @@ func TestGenerateResultPage(t *testing.T) {
 	}
 }
 
-func httpValidateWith(t *testing.T, h *Handler, spec string, fields map[string]string) (int, any) {
-	t.Helper()
-	resp := h.handleHTTPValidate(context.Background(), createHandlerRequest(specRequest(t, "/api/httpvalidate", spec, fields)))
-	return resp.StatusCode(), resp.Body()
-}
-
-func httpResult(t *testing.T, h *Handler, fields map[string]string) HTTPValidateResponse {
-	t.Helper()
-	status, body := httpValidateWith(t, h, petstoreExample(t), fields)
-	got, ok := body.(HTTPValidateResponse)
-	if status != http.StatusOK || !ok {
-		t.Fatalf("status %d, body %+v", status, body)
-	}
-	return got
-}
-
-func issueText(issues []HTTPIssue) string {
-	var b strings.Builder
-	for _, i := range issues {
-		b.WriteString(i.Path + ": " + i.Message + "\n")
-	}
-	return b.String()
-}
-
-func TestHTTPValidateChecksTheRequest(t *testing.T) {
-	h := newTestHandler(t)
-
-	got := httpResult(t, h, map[string]string{"method": "GET", "target": "/pets?limit=5"})
-	if !got.Request.Valid || got.Request.MatchedPath != "/pets" || got.Request.Method != "GET" {
-		t.Errorf("request %+v, want valid, matched /pets by GET", got.Request)
-	}
-	if len(got.Request.Params) != 1 || got.Request.Params[0] != (HTTPParam{In: "query", Name: "limit", Value: "5"}) {
-		t.Errorf("params %+v, want the query parameter limit read as 5", got.Request.Params)
-	}
-	if got.Response != nil {
-		t.Errorf("response %+v checked though no status was given", got.Response)
-	}
-
-	got = httpResult(t, h, map[string]string{"method": "GET", "target": "/pets?limit=abc"})
-	if got.Request.Valid || !strings.Contains(issueText(got.Request.Errors), "query.limit: expected type integer") {
-		t.Errorf("request %+v, want the limit refused", got.Request)
-	}
-
-	got = httpResult(t, h, map[string]string{"method": "GET", "target": "/pets/7"})
-	if !got.Request.Valid || got.Request.MatchedPath != "/pets/{petId}" {
-		t.Errorf("request %+v, want /pets/{petId} matched", got.Request)
-	}
-	if len(got.Request.Params) != 1 || got.Request.Params[0] != (HTTPParam{In: "path", Name: "petId", Value: "7"}) {
-		t.Errorf("params %+v, want the path parameter petId read as 7", got.Request.Params)
-	}
-
-	got = httpResult(t, h, map[string]string{"method": "GET", "target": "/owners"})
-	if got.Request.Valid || got.Request.MatchedPath != "" || len(got.Request.Errors) == 0 {
-		t.Errorf("request %+v, want no path matched and an error saying so", got.Request)
-	}
-
-	// The method is sent as given: the form's default is GET.
-	got = httpResult(t, h, map[string]string{"target": "/pets"})
-	if got.Request.Method != "GET" || !got.Request.Valid {
-		t.Errorf("request %+v, want GET by default", got.Request)
-	}
-	got = httpResult(t, h, map[string]string{"method": "PUT", "target": "/pets"})
-	if got.Request.Valid {
-		t.Errorf("request %+v, want PUT refused: the path has no such operation", got.Request)
-	}
-}
-
-// The example keeps its body schemas behind a $ref, which the library follows
-// only in a document parsed with references resolved.
-func TestHTTPValidateChecksABodyBehindAReference(t *testing.T) {
-	h := newTestHandler(t)
-	fields := map[string]string{
-		"method":  "POST",
-		"target":  "/pets",
-		"headers": "Content-Type: application/json",
-		"body":    `{"name": 5}`,
-	}
-	got := httpResult(t, h, fields)
-	if got.Request.Valid || !strings.Contains(issueText(got.Request.Errors), "name") {
-		t.Errorf("request %+v, want the name refused", got.Request)
-	}
-	fields["body"] = `{"name": "Rex"}`
-	if got = httpResult(t, h, fields); !got.Request.Valid {
-		t.Errorf("request %+v, want it valid", got.Request)
-	}
-}
-
-func TestHTTPValidateChecksTheResponseWhenAStatusIsGiven(t *testing.T) {
-	h := newTestHandler(t)
-	fields := map[string]string{
-		"method":          "GET",
-		"target":          "/pets/7",
-		"status":          " 200 ",
-		"responseHeaders": "Content-Type: application/json",
-		"responseBody":    `{"id": "seven"}`,
-	}
-	got := httpResult(t, h, fields)
-	if got.Response == nil {
-		t.Fatal("no response result")
-	}
-	text := issueText(got.Response.Errors)
-	if got.Response.Valid || got.Response.StatusCode != 200 || !strings.Contains(text, "response.body.id") || !strings.Contains(text, "response.body.name") {
-		t.Errorf("response %+v, want the id and the missing name refused", got.Response)
-	}
-	if !got.Request.Valid {
-		t.Errorf("request %+v, want it valid whatever the response is", got.Request)
-	}
-	fields["responseBody"] = `{"id": 7, "name": "Rex"}`
-	if got = httpResult(t, h, fields); got.Response == nil || !got.Response.Valid {
-		t.Errorf("response %+v, want it valid", got.Response)
-	}
-}
-
-func TestHTTPValidateStrictModeRefusesWhatTheDocumentDoesNotDeclare(t *testing.T) {
-	h := newTestHandler(t)
-	fields := map[string]string{"method": "GET", "target": "/pets?color=red"}
-	if got := httpResult(t, h, fields); !got.Request.Valid {
-		t.Errorf("request %+v, want an undeclared query parameter accepted by default", got.Request)
-	}
-	fields["strict"] = "on"
-	if got := httpResult(t, h, fields); got.Request.Valid || !strings.Contains(issueText(got.Request.Errors), "color") {
-		t.Errorf("request %+v, want the undeclared query parameter refused in strict mode", got.Request)
-	}
-}
-
-func TestHTTPValidateRefusesARequestItCannotBuild(t *testing.T) {
-	h := newTestHandler(t)
-	tests := []struct {
-		name   string
-		fields map[string]string
-		code   string
-		says   string
-	}{
-		{"no target", map[string]string{"method": "GET"}, "INVALID_TARGET", "path"},
-		{"target without a slash", map[string]string{"target": "pets"}, "INVALID_TARGET", `"pets"`},
-		{"target with a host", map[string]string{"target": "https://example.com/pets"}, "INVALID_TARGET", "https://example.com/pets"},
-		{"target that is no URL", map[string]string{"target": "/pets?a=%zz"}, "INVALID_TARGET", "%zz"},
-		{"method with a space", map[string]string{"method": "GET IT", "target": "/pets"}, "INVALID_METHOD", `"GET IT"`},
-		{"header without a colon", map[string]string{"target": "/pets", "headers": "Accept: text/plain\nnonsense"}, "INVALID_HEADER", "line 2"},
-		{"header without a name", map[string]string{"target": "/pets", "headers": ": x"}, "INVALID_HEADER", "line 1"},
-		{"header name with a space", map[string]string{"target": "/pets", "headers": "My Header: x"}, "INVALID_HEADER", "line 1"},
-		{"response header without a colon", map[string]string{"target": "/pets", "status": "200", "responseHeaders": "nonsense"}, "INVALID_HEADER", "response"},
-		{"status that is no number", map[string]string{"target": "/pets", "status": "OK"}, "INVALID_STATUS", `"OK"`},
-		{"status out of range", map[string]string{"target": "/pets", "status": "99"}, "INVALID_STATUS", `"99"`},
-		{"status out of range above", map[string]string{"target": "/pets", "status": "600"}, "INVALID_STATUS", `"600"`},
-		{"response body with no status", map[string]string{"target": "/pets", "responseBody": "{}"}, "INVALID_STATUS", "status"},
-		{"response headers with no status", map[string]string{"target": "/pets", "responseHeaders": "A: b"}, "INVALID_STATUS", "status"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			status, body := httpValidateWith(t, h, petstoreExample(t), tt.fields)
-			resp, ok := body.(ErrorResponse)
-			if status != http.StatusBadRequest || !ok {
-				t.Fatalf("status %d, body %+v, want 400", status, body)
-			}
-			if resp.Error.Code != tt.code || !strings.Contains(resp.Error.Message, tt.says) {
-				t.Errorf("error %s %q, want %s naming %q", resp.Error.Code, resp.Error.Message, tt.code, tt.says)
-			}
-		})
-	}
-}
-
-func TestParseHeaderLines(t *testing.T) {
-	got, err := parseHeaderLines("accept: text/plain\r\n\n  X-Trace :  a: b  \nAccept: application/json\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v := got.Values("Accept"); len(v) != 2 || v[0] != "text/plain" || v[1] != "application/json" {
-		t.Errorf("Accept %q, want both values in the order written", v)
-	}
-	if v := got.Get("X-Trace"); v != "a: b" {
-		t.Errorf("X-Trace %q, want the value after the first colon, trimmed", v)
-	}
-	if len(got) != 2 {
-		t.Errorf("headers %v, want two names", got)
-	}
-	if got, err := parseHeaderLines(" \n"); err != nil || len(got) != 0 {
-		t.Errorf("blank text gave %v, %v", got, err)
-	}
-}
-
-func TestHTTPParamsAreListedByLocationThenName(t *testing.T) {
-	got := httpParams(&httpvalidator.RequestValidationResult{
-		PathParams:   map[string]any{"petId": int64(7)},
-		QueryParams:  map[string]any{"tags": []any{"a", "b"}, "limit": 5, "q": "a b", "filter": map[string]any{"x": true}},
-		HeaderParams: map[string]any{"X-Trace": "t1"},
-		CookieParams: map[string]any{"session": "s1"},
-	})
-	want := []HTTPParam{
-		{"path", "petId", "7"},
-		{"query", "filter", `{"x":true}`},
-		{"query", "limit", "5"},
-		{"query", "q", "a b"},
-		{"query", "tags", `["a","b"]`},
-		{"header", "X-Trace", "t1"},
-		{"cookie", "session", "s1"},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("params %+v, want %+v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("param %d is %+v, want %+v", i, got[i], want[i])
-		}
-	}
-	if got := httpParams(&httpvalidator.RequestValidationResult{}); got == nil || len(got) != 0 {
-		t.Errorf("no parameters gave %#v, want an empty list", got)
-	}
-}
-
-func TestHTTPValidateResultPage(t *testing.T) {
-	h := newTestHandler(t)
-	req := specRequest(t, "/api/httpvalidate", petstoreExample(t), map[string]string{
-		"method": "GET", "target": "/pets?limit=abc", "status": "200",
-		"responseHeaders": "Content-Type: application/json", "responseBody": "[]",
-	})
-	req.Header.Set("HX-Request", "true")
-	resp := h.handleHTTPValidate(context.Background(), createHandlerRequest(req))
-	html, _ := resp.Body().(string)
-	for _, want := range []string{"Request", "1 error", "query.limit", "/pets", "Response", "200", "matches the document"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("result page lacks %q:\n%s", want, html)
-		}
-	}
-
-	page := h.renderHTML("httpvalidate-result.html", HTTPValidateResponse{
-		Version: "3.0.3",
-		Request: HTTPRequestResult{Valid: true, Method: "GET", MatchedPath: "/pets/{petId}",
-			Params: []HTTPParam{{In: "path", Name: "petId", Value: "7"}}},
-	})
-	html, _ = page.Body().(string)
-	for _, want := range []string{"matches the document", "/pets/{petId}", "petId", "No response was checked"} {
-		if !strings.Contains(html, want) {
-			t.Errorf("result page lacks %q:\n%s", want, html)
-		}
-	}
-}
-
 func TestNewPagesAreServedAndLinked(t *testing.T) {
 	h := newTestHandler(t)
 	home := httptest.NewRecorder()
 	h.ServeHTTP(home, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, page := range []string{"/generate", "/httpvalidate"} {
+	for _, page := range []string{"/generate"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, page, nil))
 		if rec.Code != http.StatusOK {
@@ -546,7 +402,7 @@ func TestNewPagesAreServedAndLinked(t *testing.T) {
 
 // Every field a new page sends is one its handler reads.
 func TestNewPageFieldsAreReadByTheirHandlers(t *testing.T) {
-	for page, source := range map[string]string{"generate.html": "generate.go", "httpvalidate.html": "httpvalidate.go"} {
+	for page, source := range map[string]string{"generate.html": "generate.go"} {
 		content, err := os.ReadFile("../templates/" + page)
 		if err != nil {
 			t.Fatal(err)

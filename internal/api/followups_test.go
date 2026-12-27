@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -313,12 +314,13 @@ webhooks:
 }
 
 func TestInDocumentOrderLosesNothing(t *testing.T) {
-	t.Run("a value the document types cannot hold is left as it came", func(t *testing.T) {
-		// A title that is a list is a type fault: read back as a document it
-		// would be dropped, so the text must come back untouched.
+	t.Run("a value the document types cannot hold is kept", func(t *testing.T) {
+		// A title that is a list is a type fault: the document read back
+		// leaves it out, so it must come from the text given.
 		faulty := "info:\n    title:\n        - a\n    version: \"1\"\nopenapi: 3.0.3\npaths: {}\n"
-		if got := inDocumentOrder(faulty, "yaml"); got != faulty {
-			t.Errorf("a result with a type fault was rewritten:\n%s", got)
+		want := "openapi: 3.0.3\ninfo:\n    title:\n        - a\n    version: \"1\"\npaths: {}\n"
+		if got := inDocumentOrder(faulty, "yaml"); got != want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, want)
 		}
 	})
 
@@ -327,6 +329,166 @@ func TestInDocumentOrderLosesNothing(t *testing.T) {
 			if got := inDocumentOrder(text, "yaml"); got != text {
 				t.Errorf("%q was rewritten to %q", text, got)
 			}
+		}
+	})
+
+	// Read back as a document, each of these values is dropped or changed:
+	// an empty string or list, false, null, an integer past 2^53 in a number
+	// field, a date. Only the keys may move.
+	t.Run("empty, false, null and exact values survive in YAML", func(t *testing.T) {
+		sorted := `info:
+    title: 2020-01-02
+    version: "1"
+openapi: 3.0.3
+paths:
+    /a:
+        get:
+            deprecated: false
+            requestBody:
+                content: {}
+                required: false
+            responses:
+                "200":
+                    description: ""
+            servers: []
+            summary: ""
+            tags: []
+            x-big: 9007199254740993
+    /b:
+        get:
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                default: null
+                                maximum: 9007199254740993
+                                uniqueItems: false
+                    description: OK
+`
+		got := inDocumentOrder(sorted, "yaml")
+		for _, want := range []string{
+			"deprecated: false", "content: {}", "required: false", `description: ""`, "servers: []",
+			`summary: ""`, "tags: []", "default: null", "maximum: 9007199254740993", "uniqueItems: false",
+			"title: 2020-01-02", "x-big: 9007199254740993",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("the result lost %q:\n%s", want, got)
+			}
+		}
+		if !strings.HasPrefix(got, "openapi:") {
+			t.Errorf("not reordered:\n%s", got)
+		}
+		// Keys the document type writes come in its order, and one it would
+		// have dropped follows them.
+		get := got[strings.Index(got, "/a:"):strings.Index(got, "/b:")]
+		if at := strings.Index; at(get, "requestBody:") > at(get, "responses:") || at(get, "responses:") > at(get, "x-big:") || at(get, "x-big:") > at(get, "deprecated:") {
+			t.Errorf("want requestBody, responses, x-big, then the keys the type drops:\n%s", get)
+		}
+		if again := inDocumentOrder(got, "yaml"); again != got {
+			t.Errorf("reordering twice changed the text:\n%s", again)
+		}
+	})
+
+	t.Run("empty, false, null and exact values survive in JSON", func(t *testing.T) {
+		sorted := `{
+  "info": {
+    "title": "T \u003cb\u003e",
+    "version": "1",
+    "x-big": 9007199254740993,
+    "x-float": 1.0
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/a": {
+      "get": {
+        "deprecated": false,
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "",
+        "tags": []
+      }
+    }
+  },
+  "x-null": null
+}`
+		got := inDocumentOrder(sorted, "json")
+		want := `{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "T \u003cb\u003e",
+    "version": "1",
+    "x-big": 9007199254740993,
+    "x-float": 1.0
+  },
+  "paths": {
+    "/a": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "deprecated": false,
+        "summary": "",
+        "tags": []
+      }
+    }
+  },
+  "x-null": null
+}`
+		if got != want {
+			t.Errorf("got:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	// Each entry follows its own counterpart: the second parameter holds
+	// keys the first lacks, which the type writes in another order than the
+	// alphabet does.
+	t.Run("a list is reordered element by element", func(t *testing.T) {
+		sorted := `info:
+    title: T
+    version: "1"
+openapi: 3.0.3
+paths:
+    /a:
+        get:
+            parameters:
+                - in: query
+                  name: a
+                - deprecated: true
+                  in: query
+                  name: b
+                  required: true
+            responses:
+                "200":
+                    description: OK
+`
+		got := inDocumentOrder(sorted, "yaml")
+		want := "- name: a\n                  in: query\n                - name: b\n                  in: query\n                  required: true\n                  deprecated: true\n"
+		if !strings.Contains(got, want) {
+			t.Errorf("want each parameter in the order its type writes:\n%s", got)
+		}
+
+		asJSON := `{"info":{"title":"T","version":"1","x-empty":{}},"openapi":"3.0.3","paths":{"/a":{"get":{"parameters":[{"in":"query","name":"a"},{"deprecated":true,"in":"query","name":"b","required":true}],"responses":{"200":{"description":"OK"}}}}}}`
+		got = inDocumentOrder(asJSON, "json")
+		want = `"parameters": [
+          {
+            "name": "a",
+            "in": "query"
+          },
+          {
+            "name": "b",
+            "in": "query",
+            "required": true,
+            "deprecated": true
+          }
+        ]`
+		if !strings.Contains(got, want) || !strings.Contains(got, `"x-empty": {}`) {
+			t.Errorf("want each parameter in the order its type writes, and the empty object kept:\n%s", got)
 		}
 	})
 
@@ -376,8 +538,9 @@ func TestKeptFirstComponents(t *testing.T) {
 		}
 		return *res
 	}
-	// Each document shares a schema, an extension map and a root key that
-	// only OAS 2.0 gives a meaning, none of which is a kept-first component,
+	// Each document shares a schema, an extension map, a section the joiner
+	// does not know and leaves out, and a root key that only OAS 2.0 gives a
+	// meaning, none of which is a kept-first component,
 	// and each declares one response the other lacks.
 	doc := func(title, own string) string {
 		return `openapi: "3.0.3"
@@ -393,6 +556,8 @@ components:
       type: object
   x-notes:
     Shared: yes
+  widgets:
+    Shared: {}
   responses:
     ` + own + `:
       description: only here
@@ -405,13 +570,20 @@ components:
       in: header
 `
 	}
-	got := keptFirstComponents([]parser.ParseResult{parse("a.yaml", doc("A", "OnlyA")), parse("b.yaml", doc("B", "OnlyB"))})
+	docs := []parser.ParseResult{parse("a.yaml", doc("A", "OnlyA")), parse("b.yaml", doc("B", "OnlyB"))}
 	want := []string{
-		"components.responses 'Gone' is declared in a.yaml, b.yaml: the one from a.yaml was kept, and references from the other documents now point at it",
-		"components.securitySchemes 'key' is declared in a.yaml, b.yaml: the one from a.yaml was kept, and references from the other documents now point at it",
+		"components.responses 'Gone' is declared in a.yaml, b.yaml: the join kept the one from a.yaml and pointed references from the other documents at it",
+		"components.securitySchemes 'key' is declared in a.yaml, b.yaml: the join kept the one from a.yaml and pointed references from the other documents at it",
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got := keptFirstComponents(docs, false); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+	// A post-join overlay may have changed what was kept.
+	for i := range want {
+		want[i] += ", before the post-join overlay ran"
+	}
+	if got := keptFirstComponents(docs, true); !reflect.DeepEqual(got, want) {
+		t.Errorf("with a post-join overlay:\ngot %q\nwant %q", got, want)
 	}
 }
 
@@ -443,6 +615,43 @@ actions:
 		if strings.Contains(w, "NotFound") {
 			t.Errorf("a warning names a response the pre-join overlay removed: %s", w)
 		}
+	}
+
+	// An overlay that leaves the response in place: the second document's is
+	// dropped, and the names cannot be read from the uploads, so the page
+	// says what happens to such a component.
+	const addExtension = `overlay: "1.0.0"
+info:
+  title: Mark
+  version: "1.0.0"
+actions:
+  - target: $.info
+    update:
+      x-marked: true
+`
+	req = joinRequest(t, []string{first, second}, map[string]string{"preOverlay": addExtension}, map[string]string{"strategy": "rename"})
+	resp = h.handleJoin(context.Background(), createHandlerRequest(req))
+	body, ok = resp.Body().(JoinResponse)
+	if !ok {
+		t.Fatalf("status %d: %v", resp.StatusCode(), resp.Body())
+	}
+	if body.CollisionCount == 0 {
+		t.Fatal("the shared response did not count as a collision")
+	}
+	if !slices.Contains(body.Warnings, preOverlayCollisionNote) {
+		t.Errorf("a response was dropped after a pre-join overlay and no warning says so: %q", body.Warnings)
+	}
+
+	// The same documents with a post-join overlay instead: the names are known.
+	req = joinRequest(t, []string{first, second}, map[string]string{"postOverlay": addExtension}, map[string]string{"strategy": "rename"})
+	resp = h.handleJoin(context.Background(), createHandlerRequest(req))
+	body, _ = resp.Body().(JoinResponse)
+	named := false
+	for _, w := range body.Warnings {
+		named = named || (strings.Contains(w, "'NotFound'") && strings.HasSuffix(w, "before the post-join overlay ran"))
+	}
+	if !named {
+		t.Errorf("want the dropped response named, as of before the post-join overlay: %q", body.Warnings)
 	}
 }
 

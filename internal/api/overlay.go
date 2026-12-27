@@ -145,19 +145,29 @@ func (h *Handler) handleOverlay(_ context.Context, req *builder.Request) builder
 // inDocumentOrder rewrites a serialized overlay result with its fields in the
 // order the other tools write them (openapi, info, paths, components). The
 // overlay package returns a generic map, which is written with its keys
-// sorted, so the result began with `components`. The text is read back as a
-// document and written again; if it cannot be read as one without losing a
-// value, which an overlay is free to cause, it is returned as it came.
+// sorted, so the result began with `components`.
+//
+// Only keys move. The text is read as a document and written again to learn
+// the order, and the values stay those of the text given: a document type
+// leaves out an empty string or list, false and null, and rounds a large
+// integer in a number field, all of which an overlay may have just written.
+// Text that cannot be read as a document is returned as it came.
 func inDocumentOrder(serialized, format string) string {
 	parsed, err := parser.ParseWithOptions(
 		parser.WithBytes([]byte(serialized)),
 		parser.WithValidateStructure(false),
 	)
-	if err != nil || parsed.Document == nil || parsed.InvalidTypeError() != nil {
+	if err != nil {
 		return serialized
 	}
-	ordered, err := serializeDocument(parsed.Document, format)
+	// The order is read from the YAML form: the JSON form of a document that
+	// holds extensions is written from a map, with its keys sorted.
+	reference, err := serializeDocument(parsed.Document, "yaml")
 	if err != nil {
+		return serialized
+	}
+	ordered, ok := reorderKeys(serialized, reference, format)
+	if !ok {
 		return serialized
 	}
 	return ordered

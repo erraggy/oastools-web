@@ -31,7 +31,7 @@
             </div>
             <div class="input-content" data-mode="file">
                 <input type="file" id="spec" name="spec" accept=".json,.yaml,.yml" data-required="true" required>
-                <small>Accepts JSON or YAML files up to 2MB</small>
+                <small>Accepts JSON or YAML files up to 512KB</small>
             </div>
             <div class="input-content hidden" data-mode="paste">
                 <textarea name="spec_content" rows="12" placeholder="Paste your OpenAPI specification here (JSON or YAML)..." disabled></textarea>
@@ -73,7 +73,7 @@
         <summary>How it's done</summary>
         <div class="docs-content">
             {{/* Line range covers the GenerateWithOptions call. Update when generate.go changes. */}}
-            {{with emgithubURL "internal/api/generate.go" 110 120}}
+            {{with emgithubURL "internal/api/generate.go" 122 132}}
             <script src="{{.}}"></script>
             {{end}}
             <p class="docs-links">

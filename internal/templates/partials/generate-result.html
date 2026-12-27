@@ -19,7 +19,7 @@
 
     {{if .Issues}}
     <div class="issues-section">
-        <h3>Generator Notes ({{len .Issues}})</h3>
+        <h3>Generator Notes ({{len .Issues}}{{if .OmittedIssues}} shown{{end}})</h3>
         <ul class="issue-list">
             {{range .Issues}}
             <li class="issue-item issue-{{if eq .Severity "info"}}info{{else if eq .Severity "warning"}}warning{{else}}error{{end}}">
@@ -28,6 +28,7 @@
             </li>
             {{end}}
         </ul>
+        {{if .OmittedIssues}}<p class="option-hint">{{.OmittedIssues}} more note{{if ne .OmittedIssues 1}}s are{{else}} is{{end}} not shown.</p>{{end}}
     </div>
     {{end}}
 

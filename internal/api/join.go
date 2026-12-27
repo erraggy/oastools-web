@@ -210,8 +210,11 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	result := h.buildJoinResponse(parseResults, joinResult, output, firstFormat)
 	// A pre-join overlay can add or remove a component before the join, so the
 	// names read from the uploaded documents would not be the ones that met.
-	if preOverlay == nil {
-		result.Warnings = append(result.Warnings, keptFirstComponents(parseResults)...)
+	switch {
+	case preOverlay == nil:
+		result.Warnings = append(result.Warnings, keptFirstComponents(parseResults, postOverlay != nil)...)
+	case joinResult.CollisionCount > 0:
+		result.Warnings = append(result.Warnings, preOverlayCollisionNote)
 	}
 
 	// Content negotiation
@@ -222,13 +225,27 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	return builder.JSON(http.StatusOK, result)
 }
 
+// keptFirstKinds are the sections of components, in the order reported, of
+// which the join keeps the first entry of a name: every kind the joiner merges
+// except schemas, which have strategies of their own. A section the joiner
+// does not know is left out of the joined document, so it is not listed.
+var keptFirstKinds = []string{
+	"callbacks", "examples", "headers", "links", "mediaTypes", "parameters",
+	"pathItems", "requestBodies", "responses", "securitySchemes",
+}
+
+// preOverlayCollisionNote stands in for the names when a pre-join overlay ran:
+// it can add or remove a component, so the names in the uploaded documents are
+// not the ones that met.
+const preOverlayCollisionNote = "A pre-join overlay ran, so the names that collided are not listed: where two documents declare a response, parameter or other component that is not a schema under one name, the first one is kept and references from the other documents point at it"
+
 // keptFirstComponents names each component, other than a schema, that more
 // than one document declares. The joiner keeps the first of them and counts a
 // collision, but reports nothing (oastools #797), so the second document's
 // references silently land on the first one's definition. It is only called
 // for a join that succeeded, where the strategy for these components was to
 // keep the first.
-func keptFirstComponents(docs []parser.ParseResult) []string {
+func keptFirstComponents(docs []parser.ParseResult, postOverlay bool) []string {
 	type key struct{ section, name string }
 	declaredIn := make(map[key][]string)
 	var order []key
@@ -247,10 +264,8 @@ func keptFirstComponents(docs []parser.ParseResult) []string {
 	}
 	for _, doc := range docs {
 		if components, ok := doc.Data["components"].(map[string]any); ok {
-			for _, kind := range slices.Sorted(maps.Keys(components)) {
-				if kind != "schemas" && !strings.HasPrefix(kind, "x-") {
-					record("components."+kind, components[kind], doc.SourcePath)
-				}
+			for _, kind := range keptFirstKinds {
+				record("components."+kind, components[kind], doc.SourcePath)
 			}
 		}
 		if _, isOAS2 := doc.Data["swagger"]; isOAS2 {
@@ -268,9 +283,14 @@ func keptFirstComponents(docs []parser.ParseResult) []string {
 		if len(sources) < 2 {
 			continue
 		}
-		warnings = append(warnings, fmt.Sprintf(
-			"%s '%s' is declared in %s: the one from %s was kept, and references from the other documents now point at it",
-			k.section, k.name, strings.Join(sources, ", "), sources[0]))
+		warning := fmt.Sprintf(
+			"%s '%s' is declared in %s: the join kept the one from %s and pointed references from the other documents at it",
+			k.section, k.name, strings.Join(sources, ", "), sources[0])
+		if postOverlay {
+			// The overlay may have changed or removed it since.
+			warning += ", before the post-join overlay ran"
+		}
+		warnings = append(warnings, warning)
 	}
 	return warnings
 }

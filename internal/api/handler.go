@@ -132,7 +132,7 @@ func NewHandler(cfg *config.Config, version string) (*Handler, error) {
 
 	// Parse each page template into a cloned base to avoid block collisions
 	pageTemplates := make(map[string]*template.Template)
-	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html", "generate.html", "httpvalidate.html", notFoundPage}
+	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html", "generate.html", notFoundPage}
 	for _, page := range pages {
 		// Clone base template so each page gets its own copy
 		clone, err := base.Clone()
@@ -186,7 +186,7 @@ func (h *Handler) buildServer() *builder.ServerBuilder {
 	srv := builder.NewServerBuilder(parser.OASVersion320, builder.WithoutValidation()).
 		SetTitle("oastools API").
 		SetVersion(h.version).
-		SetDescription("OpenAPI specification toolkit - validate, convert, diff, fix, join, overlay, generate from, and check HTTP messages against specs")
+		SetDescription("OpenAPI specification toolkit - validate, convert, diff, fix, join, overlay specs, and generate Go code from them")
 
 	h.registerOperations(srv)
 
@@ -277,8 +277,6 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		templateName = "explore.html"
 	case "/generate":
 		templateName = "generate.html"
-	case "/httpvalidate":
-		templateName = "httpvalidate.html"
 	default:
 		templateName = notFoundPage
 		status = http.StatusNotFound

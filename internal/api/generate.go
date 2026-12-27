@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"go/format"
 	"go/token"
 	"net/http"
 	"strings"
@@ -18,6 +19,15 @@ import (
 // page can show, so files are shown whole until this much is used and the rest
 // are named with their size.
 const maxShownBytes = 512 << 10
+
+// maxGenerateSpecBytes is the largest document the page generates from.
+// Generation costs far more memory than the other tools (about 270 MB for a
+// 1.9 MB document), and several requests run at once.
+const maxGenerateSpecBytes = 512 << 10
+
+// maxShownIssues is how many generator notes one result lists. The rest are
+// counted.
+const maxShownIssues = 100
 
 // Values of the form's output field.
 const (
@@ -36,7 +46,9 @@ type GenerateResponse struct {
 	// OmittedFiles counts the files named in Files without their content.
 	OmittedFiles int             `json:"omittedFiles,omitempty"`
 	Issues       []GenerateIssue `json:"issues,omitempty"`
-	Types        int             `json:"types"`
+	// OmittedIssues counts the notes past the first maxShownIssues.
+	OmittedIssues int `json:"omittedIssues,omitempty"`
+	Types         int `json:"types"`
 	// ClientMethods counts the operations the client has a method for. It is
 	// zero when no client was asked for.
 	ClientMethods int `json:"clientMethods"`
@@ -63,14 +75,14 @@ type GenerateIssue struct {
 func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builder.Response {
 	r := req.HTTPRequest
 
-	input, errResp := h.readInput(r, "spec")
+	input, errResp := h.readInputWithLimit(r, "spec", maxGenerateSpecBytes)
 	if errResp != nil {
 		return errResp
 	}
 
-	format := detectFormat(input.Content)
+	sourceFormat := detectFormat(input.Content)
 	if ma := getMetricsAttrs(r.Context()); ma != nil {
-		ma.enrich("generate", format, len(input.Content))
+		ma.enrich("generate", sourceFormat, len(input.Content))
 	}
 
 	output := r.FormValue("output")
@@ -129,9 +141,19 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 			fmt.Sprintf("generation failed: %v", err), details)
 	}
 
+	// Where no Go toolchain is installed, as on this site's server, the
+	// generator cannot run its import and format pass and leaves the file
+	// unformatted with a warning. Formatting needs no toolchain, so do it here
+	// and say what was not done.
+	formattedHere := map[string]bool{}
 	files := make([]GeneratedFile, 0, len(genResult.Files))
 	for _, f := range genResult.Files {
 		content := string(f.Content)
+		// A file that is not Go, the README, does not parse and stays as it is.
+		if formatted, err := format.Source(f.Content); err == nil {
+			formattedHere[f.Name] = true
+			content = string(formatted)
+		}
 		files = append(files, GeneratedFile{
 			Name:    f.Name,
 			Content: content,
@@ -141,23 +163,29 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 	}
 	files, omitted := shownWithin(files, maxShownBytes)
 
-	issues := make([]GenerateIssue, 0, len(genResult.Issues))
+	issues := make([]GenerateIssue, 0, min(len(genResult.Issues), maxShownIssues))
+	omittedIssues := 0
 	for _, issue := range genResult.Issues {
-		issues = append(issues, GenerateIssue{
+		if len(issues) == maxShownIssues {
+			omittedIssues++
+			continue
+		}
+		issues = append(issues, shownIssue(GenerateIssue{
 			Severity: issue.Severity.String(),
 			Path:     issue.Path,
 			Message:  issue.Message,
-		})
+		}, formattedHere))
 	}
 
 	result := GenerateResponse{
-		Version:      parseResult.Version,
-		PackageName:  genResult.PackageName,
-		Output:       output,
-		Files:        files,
-		OmittedFiles: omitted,
-		Issues:       issues,
-		Types:        genResult.GeneratedTypes,
+		Version:       parseResult.Version,
+		PackageName:   genResult.PackageName,
+		Output:        output,
+		Files:         files,
+		OmittedFiles:  omitted,
+		Issues:        issues,
+		OmittedIssues: omittedIssues,
+		Types:         genResult.GeneratedTypes,
 		// The generator counts operations as it writes the client: the
 		// figure is zero for types or a server written alone.
 		ClientMethods: genResult.GeneratedOperations,
@@ -167,6 +195,24 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 		return h.renderHTML("generate-result.html", result)
 	}
 	return builder.JSON(http.StatusOK, result)
+}
+
+// goCommandMissing is how the generator's format warning reads when the go
+// command is not installed.
+const goCommandMissing = "go command required"
+
+// formattedWithoutToolchain replaces that warning for a file formatted here.
+const formattedWithoutToolchain = "formatted with gofmt only: this server has no Go toolchain, so the generator's import pass did not run on this file; run goimports on it if an import is unused or missing"
+
+// shownIssue is the note as the page shows it: the generator's own, except
+// its warning that the go command is missing on a file formatted here, which
+// would say formatting failed for a file that is formatted.
+func shownIssue(issue GenerateIssue, formattedHere map[string]bool) GenerateIssue {
+	if strings.Contains(issue.Message, goCommandMissing) && formattedHere[issue.Path] {
+		issue.Severity = "info"
+		issue.Message = formattedWithoutToolchain
+	}
+	return issue
 }
 
 // isPackageName reports whether name can follow the package keyword, written
