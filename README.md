@@ -68,7 +68,7 @@ Analyze spec structure — endpoints, schemas, dependencies. Understand unfamili
 
 ### Generate
 
-Generate Go types, an HTTP client, or a server interface from a spec, and read or download each file.
+Generate Go types, an HTTP client, or a server interface from a spec of up to 512KB, and read, copy, or download the files.
 
 [Deep Dive](https://erraggy.github.io/oastools/packages/generator/) · [pkg.go.dev](https://pkg.go.dev/github.com/erraggy/oastools/generator)
 

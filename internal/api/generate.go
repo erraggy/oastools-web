@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"go/format"
 	"go/token"
 	"net/http"
 	"os/exec"
@@ -17,8 +16,8 @@ import (
 
 // maxShownBytes is how much generated code one result carries. A document of
 // the largest size accepted can generate several megabytes of Go, more than a
-// page can show, so files are shown whole until this much is used and the rest
-// are named with their size.
+// page can show, so a file is shown whole while the total stays within this,
+// and one that does not fit is named with its size.
 const maxShownBytes = 512 << 10
 
 // maxGenerateSpecBytes is the largest document the page generates from.
@@ -54,7 +53,9 @@ type GenerateResponse struct {
 	// OmittedIssues counts the notes past the first maxShownIssues.
 	OmittedIssues int `json:"omittedIssues,omitempty"`
 	Types         int `json:"types"`
-	// Operations is the generator's count of operations it wrote code for.
+	// Operations is the generator's own count of operations. oastools
+	// v1.75.0 counts them as it writes the client, so the figure is zero for
+	// a server written alone.
 	Operations int `json:"operations"`
 }
 
@@ -108,7 +109,7 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 	}
 	if len(packageName) > maxPackageNameBytes || !isPackageName(packageName) {
 		return h.renderError(r, http.StatusBadRequest, "INVALID_PACKAGE",
-			fmt.Sprintf("%q cannot name a Go package: use at most %d lowercase letters, digits and underscores, starting with a letter", shortened(packageName), maxPackageNameBytes))
+			fmt.Sprintf("%q cannot name a Go package: use at most %d lowercase letters, digits and underscores, starting with a letter, and no Go keyword", shortened(packageName), maxPackageNameBytes))
 	}
 
 	parseStart := time.Now()
@@ -146,20 +147,16 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 	}
 
 	// Where no Go toolchain is installed, as on this site's server, the
-	// generator cannot run its import and format pass: it leaves the files it
-	// builds unformatted, with a warning each, and says nothing about the
-	// files written from templates. Formatting needs no toolchain, so it is
-	// done here, and one note says what was not done.
+	// generator cannot run its import and format pass: it warns once for each
+	// file it builds and says nothing about the files written from templates.
+	// The files are shown as the generator left them, and one note says what
+	// was not done to any of them.
 	_, lookErr := exec.LookPath("go")
 	noToolchain := lookErr != nil
 
 	files := make([]GeneratedFile, 0, len(genResult.Files))
 	for _, f := range genResult.Files {
 		content := string(f.Content)
-		// A file that is not Go, the README, does not parse and stays as it is.
-		if formatted, err := format.Source(f.Content); err == nil {
-			content = string(formatted)
-		}
 		files = append(files, GeneratedFile{
 			Name:    f.Name,
 			Content: content,
@@ -213,7 +210,7 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 const goCommandMissing = "go command required"
 
 // noToolchainNote is the one note that stands for those warnings.
-const noToolchainNote = "This server has no Go toolchain, so the generator's import pass did not run. The files are formatted, but an import may be missing or unused in any of them: run goimports on the files you download, or generate locally with the oastools CLI"
+const noToolchainNote = "This server has no Go toolchain, so the generator's format and import pass did not run. A file may not be gofmt formatted, and an import may be missing or unused: run goimports on the files you download, which does both, or generate locally with the oastools CLI"
 
 // shortened returns text cut to a length fit for an error message. The cut may
 // split a character, so the result is written with %q.

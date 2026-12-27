@@ -102,7 +102,7 @@ Environment variables:
 
 ## Security Constraints
 
-- Max file size: 2MB (spec), 500KB (overlay), 1MB each for join (5 max)
+- Max file size: 2MB (spec), 512KB (spec for generate), 500KB (overlay), 1MB each for join (5 max)
 - Request timeout: 30 seconds
 - Rate limit: 60 req/min/IP with burst of 10 (excludes static files)
 - Global concurrent requests: 10

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"net/http"
@@ -18,7 +17,7 @@ import (
 	"github.com/erraggy/oastools-web/internal/config"
 )
 
-// petstoreExample is the example the new pages offer first.
+// petstoreExample is the example the generate page offers first.
 func petstoreExample(t *testing.T) string {
 	t.Helper()
 	return readSource(t, "../../static/examples/petstore-3.0.yaml")
@@ -153,7 +152,7 @@ func TestGeneratePackageName(t *testing.T) {
 			t.Errorf("package %q: status %d, want 400", name, status)
 			continue
 		}
-		if msg := errorMessage(t, body); !strings.Contains(msg, `"`+name+`"`) {
+		if msg := errorMessage(t, body); !strings.Contains(msg, `"`+name+`"`) || !strings.Contains(msg, "no Go keyword") {
 			t.Errorf("package %q: message %q does not name it", name, msg)
 		}
 	}
@@ -240,9 +239,9 @@ func TestGenerateRefusalNamesTheParseErrors(t *testing.T) {
 	}
 }
 
-// The site's server has no Go toolchain, where the generator leaves a file
-// unformatted and warns that the go command is required.
-func TestGenerateFormatsTheFilesWhereNoGoCommandIs(t *testing.T) {
+// The site's server has no Go toolchain, where the generator warns for each
+// file it builds that the go command is required.
+func TestGenerateSaysSoWhereNoGoCommandIs(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	h := newTestHandler(t)
 	status, body := generateWith(t, h, petstoreExample(t), map[string]string{"output": "all"})
@@ -250,16 +249,17 @@ func TestGenerateFormatsTheFilesWhereNoGoCommandIs(t *testing.T) {
 	if status != http.StatusOK || !ok {
 		t.Fatalf("status %d, body %+v", status, body)
 	}
+	// The generated README states each file's line count, so the files are
+	// shown as the generator wrote them.
+	readme := ""
 	for _, f := range got.Files {
-		if !strings.HasSuffix(f.Name, ".go") {
-			continue
+		if f.Name == "README.md" {
+			readme = f.Content
 		}
-		formatted, err := format.Source([]byte(f.Content))
-		if err != nil {
-			t.Fatalf("%s: %v", f.Name, err)
-		}
-		if string(formatted) != f.Content {
-			t.Errorf("%s is not gofmt formatted", f.Name)
+	}
+	for _, f := range got.Files {
+		if strings.HasSuffix(f.Name, ".go") && !strings.Contains(readme, fmt.Sprintf("| %d |", f.Lines)) && !strings.Contains(readme, fmt.Sprintf("%d lines", f.Lines)) {
+			t.Errorf("%s has %d lines, which the generated README does not state:\n%s", f.Name, f.Lines, readme)
 		}
 	}
 	if len(got.Issues) != 1 || got.Issues[0] != (GenerateIssue{Severity: "warning", Message: noToolchainNote}) {
@@ -267,7 +267,7 @@ func TestGenerateFormatsTheFilesWhereNoGoCommandIs(t *testing.T) {
 	}
 }
 
-// With a toolchain the generator's own notes are shown and no other.
+// With a toolchain no note is added: the example has none of its own.
 func TestGenerateAddsNoNoteWhereTheGoCommandIs(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go command on PATH")
@@ -393,7 +393,7 @@ func TestGenerateResultPage(t *testing.T) {
 	}
 }
 
-func TestNewPagesAreServedAndLinked(t *testing.T) {
+func TestGeneratePageIsServedAndLinked(t *testing.T) {
 	h := newTestHandler(t)
 	home := httptest.NewRecorder()
 	h.ServeHTTP(home, httptest.NewRequest(http.MethodGet, "/", nil))
@@ -416,8 +416,8 @@ func TestNewPagesAreServedAndLinked(t *testing.T) {
 	}
 }
 
-// Every field a new page sends is one its handler reads.
-func TestNewPageFieldsAreReadByTheirHandlers(t *testing.T) {
+// Every field the page sends is one its handler reads.
+func TestGeneratePageFieldsAreReadByItsHandler(t *testing.T) {
 	for page, source := range map[string]string{"generate.html": "generate.go"} {
 		content, err := os.ReadFile("../templates/" + page)
 		if err != nil {
