@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,7 +199,8 @@ func getVersionString(result *parser.ParseResult) string {
 	return result.Version
 }
 
-// extractSecuritySchemes extracts security scheme info from the parse result.
+// extractSecuritySchemes extracts security scheme info from the parse result,
+// in order of scheme name.
 func extractSecuritySchemes(result *parser.ParseResult, operations *walker.OperationCollector) []SecuritySchemeInfo {
 	if result == nil {
 		return nil
@@ -223,7 +226,8 @@ func extractSecuritySchemes(result *parser.ParseResult, operations *walker.Opera
 
 	// Build security scheme info list
 	securityInfos := make([]SecuritySchemeInfo, 0, len(schemes))
-	for name, scheme := range schemes {
+	for _, name := range slices.Sorted(maps.Keys(schemes)) {
+		scheme := schemes[name]
 		if scheme == nil {
 			continue
 		}
@@ -745,7 +749,9 @@ func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsag
 
 		// Check responses - note: Responses has Codes map and Default
 		if op.Operation.Responses != nil {
-			for status, resp := range op.Operation.Responses.Codes {
+			codes := op.Operation.Responses.Codes
+			for _, status := range slices.Sorted(maps.Keys(codes)) {
+				resp := codes[status]
 				for _, mt := range resp.Content {
 					if mt.Schema != nil && strings.HasSuffix(mt.Schema.Ref, refSuffix) {
 						usages = append(usages, SchemaUsage{

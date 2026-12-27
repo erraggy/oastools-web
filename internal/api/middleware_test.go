@@ -844,3 +844,61 @@ func TestRateLimiterIgnoresForwardedForEntriesTheVisitorSent(t *testing.T) {
 		t.Errorf("status codes = %v, want %v", codes, want)
 	}
 }
+
+func TestLimitKey(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   string
+		want string
+	}{
+		{name: "IPv4 is its own key", ip: "203.0.113.7", want: "203.0.113.7"},
+		{name: "IPv6 is keyed by its /64", ip: "2001:db8:1:2:aaaa:bbbb:cccc:dddd", want: "2001:db8:1:2::/64"},
+		{name: "another address of that /64 has the same key", ip: "2001:db8:1:2::1", want: "2001:db8:1:2::/64"},
+		{name: "another /64 has another key", ip: "2001:db8:1:3::1", want: "2001:db8:1:3::/64"},
+		{name: "IPv6 in brackets", ip: "[2001:db8:1:2::1]", want: "2001:db8:1:2::/64"},
+		{name: "IPv6 with a zone", ip: "fe80::1%eth0", want: "fe80::/64"},
+		{name: "IPv4 written as IPv6 is the IPv4 address", ip: "::ffff:203.0.113.7", want: "203.0.113.7"},
+		{name: "text that is no address is kept", ip: "unknown", want: "unknown"},
+		{name: "one bracket alone is kept", ip: "[2001:db8::1", want: "[2001:db8::1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := limitKey(tt.ip); got != tt.want {
+				t.Errorf("limitKey(%q) = %q, want %q", tt.ip, got, tt.want)
+			}
+		})
+	}
+}
+
+// One IPv6 customer is routinely given a whole /64, so a visitor moving
+// between its addresses must stay under one limit.
+func TestRateLimiterLimitsAnIPv6NetworkAsOneVisitor(t *testing.T) {
+	rl := NewRateLimiter(60, 2)
+	defer rl.Stop()
+	handler := rl.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	send := func(forwardedFor string) int {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	codes := make([]int, 0, 4)
+	for i := range 4 {
+		codes = append(codes, send(fmt.Sprintf("2001:db8:1:2::%x", i+1)))
+	}
+	want := []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests, http.StatusTooManyRequests}
+	if !slices.Equal(codes, want) {
+		t.Errorf("status codes = %v, want %v", codes, want)
+	}
+
+	if code := send("2001:db8:1:3::1"); code != http.StatusOK {
+		t.Errorf("a visitor in another /64 got %d, want %d", code, http.StatusOK)
+	}
+}
