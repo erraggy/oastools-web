@@ -1278,6 +1278,11 @@ func TestARepeatedLongTextIsReadOnce(t *testing.T) {
 			},
 		},
 	}
+	// Short names among the shared parameters too, for the same reason.
+	for i := range 20 {
+		name := fmt.Sprintf("P%d", i)
+		result.Document.(*parser.OAS3Document).Components.Parameters[name] = &parser.Parameter{Name: name, In: "query"}
+	}
 	operations := []*walker.OperationInfo{{Operation: item.Get, Method: "get", PathTemplate: "/many"}}
 
 	start := time.Now()
@@ -1359,7 +1364,7 @@ func TestSharedParameterChainIsFollowedOnce(t *testing.T) {
 		t.Errorf("following a chain of %d shared parameters took %v", n, took)
 	}
 	for _, name := range []string{"P0", fmt.Sprintf("P%d", n/2), fmt.Sprintf("P%d", n-1)} {
-		if g.sharedParameter[name] != last {
+		if g.sharedParameter[g.targetOf[namedTarget{refParameter, name}]] != last {
 			t.Errorf("%s does not stand for the last parameter of the chain", name)
 		}
 	}

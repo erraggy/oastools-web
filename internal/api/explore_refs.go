@@ -144,8 +144,11 @@ type refGraph struct {
 	parameters map[string]*parser.Parameter
 	headers    map[string]*parser.Header
 
-	// named holds every reusable object, and targetOf its number.
+	// named holds every reusable object, nodes the value of each (a nil
+	// pointer for a blank entry), and targetOf its number. Within a kind the numbers
+	// are in order of name.
 	named    []namedTarget
+	nodes    []any
 	targetOf map[namedTarget]refTarget
 
 	// read holds what each reference text met while the graph was built
@@ -168,7 +171,7 @@ type refGraph struct {
 	// sharedParameter is the parameter each shared parameter stands for:
 	// itself, or the one its chain of references ends at, and nil when the
 	// chain ends nowhere.
-	sharedParameter map[string]*parser.Parameter
+	sharedParameter map[refTarget]*parser.Parameter
 
 	// itemOf is the path item an operation belongs to.
 	itemOf map[*parser.Operation]*parser.PathItem
@@ -275,6 +278,7 @@ func (g *refGraph) numberComponents() {
 			g.componentOf[node] = g.targetOf[named]
 		}
 		g.named = append(g.named, named)
+		g.nodes = append(g.nodes, node)
 	}
 	for _, name := range slices.Sorted(maps.Keys(g.schemas)) {
 		number(refSchema, name, g.schemas[name], g.schemas[name] == nil)
@@ -296,12 +300,15 @@ func (g *refGraph) numberComponents() {
 // resolveSharedParameters follows each chain of shared parameters once, and
 // files every parameter on it under where it ends.
 func (g *refGraph) resolveSharedParameters() {
-	g.sharedParameter = make(map[string]*parser.Parameter, len(g.parameters))
-	for name := range g.parameters {
-		var chain []string
-		onChain := make(map[string]bool)
+	g.sharedParameter = make(map[refTarget]*parser.Parameter, len(g.parameters))
+	for start, named := range g.named {
+		if named.kind != refParameter {
+			continue
+		}
+		var chain []refTarget
+		onChain := make(map[refTarget]bool)
 		var end *parser.Parameter
-		for at := name; ; {
+		for at := refTarget(start); ; {
 			if resolved, done := g.sharedParameter[at]; done {
 				end = resolved
 				break
@@ -311,7 +318,7 @@ func (g *refGraph) resolveSharedParameters() {
 			}
 			onChain[at] = true
 			chain = append(chain, at)
-			param := g.parameters[at]
+			param, _ := g.nodes[at].(*parser.Parameter)
 			if param == nil {
 				break
 			}
@@ -323,7 +330,7 @@ func (g *refGraph) resolveSharedParameters() {
 			if !ok || g.named[target].kind != refParameter {
 				break
 			}
-			at = g.named[target].name
+			at = target
 		}
 		for _, at := range chain {
 			g.sharedParameter[at] = end
@@ -439,16 +446,16 @@ type reach struct {
 	// without another schema between.
 	direct map[refTarget]bool
 	// through holds the objects that lead to it by way of another schema,
-	// each with the name of the schema the way goes through first: the first
-	// in order of name, where an object leads to several. An object in
-	// direct may be here too, and direct is asked first.
-	through map[refTarget]string
+	// each with the schema the way goes through first: the first in order of
+	// name, where an object leads to several. An object in direct may be
+	// here too, and direct is asked first.
+	through map[refTarget]refTarget
 }
 
 // reachOf works out the reach of the named schema by following references
 // backwards from it, each reference once per pass.
 func (g *refGraph) reachOf(schemaName string) reach {
-	r := reach{direct: make(map[refTarget]bool), through: make(map[refTarget]string)}
+	r := reach{direct: make(map[refTarget]bool), through: make(map[refTarget]refTarget)}
 	schema, ok := g.targetOf[namedTarget{refSchema, schemaName}]
 	if !ok {
 		return r
@@ -483,17 +490,14 @@ func (g *refGraph) reachOf(schemaName string) reach {
 
 	// In order of name, so that an object leading to several is filed under
 	// the first of them.
-	slices.SortFunc(leading, func(a, b refTarget) int {
-		return strings.Compare(g.named[a].name, g.named[b].name)
-	})
+	slices.Sort(leading)
 	for _, from := range leading {
-		name := g.named[from].name
-		r.through[from] = name
+		r.through[from] = from
 		g.sharedLeadingTo(from, func(shared refTarget) bool {
 			if _, filed := r.through[shared]; filed {
 				return false
 			}
-			r.through[shared] = name
+			r.through[shared] = from
 			return true
 		})
 	}
@@ -511,15 +515,19 @@ func (g *refGraph) parameter(entry *parser.Parameter) *parser.Parameter {
 	if !ok || g.named[target].kind != refParameter {
 		return nil
 	}
-	return g.sharedParameter[g.named[target].name]
+	return g.sharedParameter[target]
 }
 
 // use is what one place means for the schema asked about.
 type use struct {
 	used bool
-	// through is empty where the place references the schema itself.
-	through string
+	// through is the first schema on the way, or itself where the place
+	// references the schema asked about.
+	through refTarget
 }
+
+// itself is the use.through of a reference to the schema asked about.
+const itself refTarget = -1
 
 // better reports whether u is the use to show when a place has both: a
 // reference to the schema itself, then the first schema on the way by name.
@@ -527,7 +535,8 @@ func (u use) better(other use) bool {
 	if !u.used || !other.used {
 		return u.used
 	}
-	// The empty name of a reference to the schema itself sorts first.
+	// A reference to the schema itself sorts first, then schemas in order
+	// of name, which is the order of their numbers.
 	return u.through < other.through
 }
 
@@ -537,9 +546,9 @@ func (r reach) useOf(targets []refTarget) use {
 	for _, target := range targets {
 		found := use{}
 		if r.direct[target] {
-			found = use{used: true}
-		} else if name, ok := r.through[target]; ok {
-			found = use{used: true, through: name}
+			found = use{used: true, through: itself}
+		} else if schema, ok := r.through[target]; ok {
+			found = use{used: true, through: schema}
 		}
 		if found.better(best) {
 			best = found
@@ -664,11 +673,15 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 			case len(listed) == limit:
 				omitted++
 			default:
+				through := ""
+				if found.through != itself {
+					through = shownName(g.named[found.through].name)
+				}
 				listed = append(listed, SchemaUsage{
 					Method:       shownName(info.Method),
 					PathTemplate: shownName(info.PathTemplate),
 					Context:      usageContext,
-					Through:      shownName(found.through),
+					Through:      through,
 				})
 			}
 		}
