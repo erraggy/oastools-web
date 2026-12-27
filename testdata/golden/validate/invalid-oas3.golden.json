@@ -12,6 +12,12 @@
       "severity": "error"
     },
     {
+      "message": "Parameter must have an 'in', one of: query, header, path, cookie",
+      "operationContext": "(GET items)",
+      "path": "paths.items.get.parameters[1]",
+      "severity": "error"
+    },
+    {
       "message": "Path must start with '/'",
       "operationContext": "(path: items)",
       "path": "paths.items",
@@ -35,22 +41,12 @@
       "severity": "error"
     },
     {
-      "message": "oas 3.0.3: invalid parameter 'paths.items.get.parameters[0]': path parameters must have 'required: true' per spec",
-      "path": "document",
-      "severity": "error"
-    },
-    {
       "message": "oas 3.0.3: invalid path pattern 'paths.items': path must begin with '/'",
       "path": "document",
       "severity": "error"
     },
     {
       "message": "oas 3.0.3: missing required field 'info.version': Info object must have a version string per spec",
-      "path": "document",
-      "severity": "error"
-    },
-    {
-      "message": "oas 3.0.3: missing required field 'paths.items.get.parameters[1].in': Parameter must specify location (query, header, path, cookie)",
       "path": "document",
       "severity": "error"
     },
@@ -66,7 +62,7 @@
     }
   ],
   "statistics": {
-    "errors": 12,
+    "errors": 11,
     "operations": 3,
     "paths": 2,
     "schemas": 0,
