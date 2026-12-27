@@ -630,7 +630,14 @@ func TestValidateResultSaysWhenStructureChecksWereSkipped(t *testing.T) {
 	if body, _ := run(off, false); !body.StructureSkipped {
 		t.Error("validateStructure=off: the response does not say the check was skipped")
 	}
-	if _, page := run(off, true); !strings.Contains(page, note) {
+	_, page := run(off, true)
+	if !strings.Contains(page, note) {
 		t.Errorf("validateStructure=off: the page does not say the check was skipped:\n%s", page)
+	}
+	if strings.Contains(page, "Your specification is valid") {
+		t.Errorf("validateStructure=off: the page still calls the specification valid outright:\n%s", page)
+	}
+	if _, page := run(nil, true); !strings.Contains(page, "Your specification is valid") {
+		t.Errorf("with every check run a clean document is called valid:\n%s", page)
 	}
 }
