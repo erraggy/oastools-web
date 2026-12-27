@@ -485,12 +485,41 @@ func (r reach) useOf(targets []refTarget) use {
 	return best
 }
 
+// parameterKeys numbers each name and location a parameter has, which is
+// what an operation's parameter replaces a path item's by. A parameter is
+// read once however many entries stand for it, so that a long name shared by
+// many entries is not compared again for each.
+type parameterKeys struct {
+	ofParameter map[*parser.Parameter]int
+	ofKey       map[[2]string]int
+}
+
+func newParameterKeys() *parameterKeys {
+	return &parameterKeys{
+		ofParameter: make(map[*parser.Parameter]int),
+		ofKey:       make(map[[2]string]int),
+	}
+}
+
+func (k *parameterKeys) of(param *parser.Parameter) int {
+	if key, ok := k.ofParameter[param]; ok {
+		return key
+	}
+	named := [2]string{param.Name, param.In}
+	key, ok := k.ofKey[named]
+	if !ok {
+		key = len(k.ofKey)
+		k.ofKey[named] = key
+	}
+	k.ofParameter[param] = key
+	return key
+}
+
 // parameterUse is a parameter that uses the schema asked about.
 type parameterUse struct {
-	// key is the parameter's name and location, which is what an
-	// operation's parameter replaces a path item's by.
-	key [2]string
-	use use
+	param *parser.Parameter
+	key   int
+	use   use
 }
 
 // itemUses is what a path item's own parameters mean for the schema asked
@@ -503,18 +532,18 @@ type itemUses struct {
 	// bodies are the body parameters, the best use first.
 	bodies []parameterUse
 	// keys holds the key of every entry of params.
-	keys map[[2]string]bool
+	keys map[int]bool
 }
 
-func (g *refGraph) itemUses(item *parser.PathItem, r reach) *itemUses {
-	uses := &itemUses{keys: make(map[[2]string]bool)}
-	seen := make(map[[2]string]bool)
+func (g *refGraph) itemUses(item *parser.PathItem, r reach, keys *parameterKeys) *itemUses {
+	uses := &itemUses{keys: make(map[int]bool)}
+	seen := make(map[int]bool)
 	for _, entry := range item.Parameters {
 		param := g.parameter(entry)
 		if param == nil {
 			continue
 		}
-		key := [2]string{param.Name, param.In}
+		key := keys.of(param)
 		if seen[key] {
 			continue
 		}
@@ -523,9 +552,9 @@ func (g *refGraph) itemUses(item *parser.PathItem, r reach) *itemUses {
 		switch {
 		case !found.used:
 		case param.In == parser.ParamInBody:
-			uses.bodies = append(uses.bodies, parameterUse{key, found})
+			uses.bodies = append(uses.bodies, parameterUse{param, key, found})
 		default:
-			uses.params = append(uses.params, parameterUse{key, found})
+			uses.params = append(uses.params, parameterUse{param, key, found})
 			uses.keys[key] = true
 		}
 	}
@@ -542,7 +571,8 @@ func (g *refGraph) itemUses(item *parser.PathItem, r reach) *itemUses {
 }
 
 // maxShownNameRunes is how much of a method, a path, a parameter's name or
-// location, a status code or a schema name a usage shows. Each is repeated on every row it appears in.
+// location, a status code or a schema name a usage shows. Each is repeated on
+// every row it appears in.
 const maxShownNameRunes = 120
 
 // shownName shortens a name to maxShownNameRunes, and marks that it did.
@@ -570,6 +600,7 @@ func shownName(name string) string {
 func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string, limit int) (listed []SchemaUsage, omitted int) {
 	r := g.reachOf(schemaName)
 	items := make(map[*parser.PathItem]*itemUses)
+	keys := newParameterKeys()
 
 	for _, info := range operations {
 		op := info.Operation
@@ -587,25 +618,25 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 				})
 			}
 		}
-		parameterLabel := func(key [2]string) string {
-			return strings.TrimSpace(shownName(key[1]) + " parameter " + shownName(key[0]))
+		parameterLabel := func(param *parser.Parameter) string {
+			return strings.TrimSpace(shownName(param.In) + " parameter " + shownName(param.Name))
 		}
 
 		// The operation's own parameters. A body parameter (OAS 2.0) is
 		// part of the request body.
 		body := r.useOf(g.fromSite[refSite{holder: op, body: true}])
 		var own []parameterUse
-		stated := make(map[[2]string]bool, len(op.Parameters))
+		stated := make(map[int]bool, len(op.Parameters))
 		for _, entry := range op.Parameters {
 			param := g.parameter(entry)
 			if param == nil {
 				continue
 			}
-			key := [2]string{param.Name, param.In}
+			key := keys.of(param)
 			stated[key] = true
 			found := r.useOf(g.fromSite[refSite{holder: op, param: entry}])
 			if param.In != parser.ParamInBody {
-				own = append(own, parameterUse{key, found})
+				own = append(own, parameterUse{param, key, found})
 			} else if found.better(body) {
 				body = found
 			}
@@ -614,7 +645,7 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 		var inherited *itemUses
 		if item := g.itemOf[op]; item != nil {
 			if inherited = items[item]; inherited == nil {
-				inherited = g.itemUses(item, r)
+				inherited = g.itemUses(item, r, keys)
 				items[item] = inherited
 			}
 		}
@@ -632,7 +663,7 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 
 		list("request body", body)
 		for _, param := range own {
-			list(parameterLabel(param.key), param.use)
+			list(parameterLabel(param.param), param.use)
 		}
 		if inherited != nil {
 			// How many of the path item's parameters the operation
@@ -648,7 +679,7 @@ func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string,
 					break
 				}
 				if !stated[param.key] {
-					list(parameterLabel(param.key), param.use)
+					list(parameterLabel(param.param), param.use)
 					kept--
 				}
 			}

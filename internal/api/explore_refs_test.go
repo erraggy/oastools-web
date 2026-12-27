@@ -14,6 +14,7 @@ import (
 
 	"github.com/erraggy/oastools/builder"
 	"github.com/erraggy/oastools/parser"
+	"github.com/erraggy/oastools/walker"
 )
 
 func analysisOf(t *testing.T, hash, spec string) *ExploreAnalysis {
@@ -1197,6 +1198,34 @@ func TestSchemaUsagesCountEveryInheritedParameter(t *testing.T) {
 	}
 	if first := (SchemaUsage{Method: "M0", PathTemplate: "/many", Context: "query parameter p2"}); usages[0] != first {
 		t.Errorf("first usage = %+v, want %+v", usages[0], first)
+	}
+}
+
+// A shared parameter's name is read once however many entries stand for it.
+// Comparing a long name again for each entry allocates nothing and is the
+// number of entries times its length in steps, so this test measures time,
+// with a wide margin.
+func TestSharedParameterNameIsReadOnce(t *testing.T) {
+	const entries = 50000
+	shared := &parser.Parameter{Name: strings.Repeat("n", 8<<20), In: "query"}
+	g := newRefGraph(nil)
+	g.pointers = map[string]refKind{"#/components/parameters/": refParameter}
+	g.parameters = map[string]*parser.Parameter{"P": shared}
+	g.resolveSharedParameters()
+
+	entry := &parser.Parameter{Ref: "#/components/parameters/P"}
+	op := &parser.Operation{Parameters: slices.Repeat([]*parser.Parameter{entry}, entries)}
+	item := &parser.PathItem{Parameters: op.Parameters}
+	g.itemOf[op] = item
+	operations := []*walker.OperationInfo{{Operation: op, Method: "get", PathTemplate: "/many"}}
+
+	start := time.Now()
+	listed, omitted := g.usages(operations, "Pet", maxShownUsages)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("%d entries for one shared parameter took %v", entries, took)
+	}
+	if len(listed) != 0 || omitted != 0 {
+		t.Errorf("listed %d and omitted %d usages of a schema nothing references", len(listed), omitted)
 	}
 }
 
