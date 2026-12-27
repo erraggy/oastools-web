@@ -10,6 +10,7 @@
     </div>
 
     <p class="version-info">OpenAPI Version: <strong>{{.Version}}</strong></p>
+    {{if .StructureSkipped}}<p class="option-hint">Structure checks were skipped, so this result does not cover required fields and the document's basic shape. Check "Validate structure during parsing" under Advanced Options for the full result.</p>{{end}}
 
     {{if .Errors}}
     <div class="issues-section">

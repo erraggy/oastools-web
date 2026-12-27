@@ -592,3 +592,45 @@ func TestDiffResultPageSaysWhatItShows(t *testing.T) {
 		}
 	})
 }
+
+// With the structure check switched off a document can pass that is not valid,
+// so the result has to say the check was skipped.
+func TestValidateResultSaysWhenStructureChecksWereSkipped(t *testing.T) {
+	h, err := NewHandler(config.Load(), "test")
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+	t.Cleanup(h.Stop)
+
+	run := func(fields map[string]string, html bool) (ValidateResponse, string) {
+		req := createMultipartRequestWithFields(t, "/api/validate", map[string][]byte{"spec": []byte(convertSource30)}, fields)
+		if html {
+			req.Header.Set("HX-Request", "true")
+		}
+		if err := req.ParseMultipartForm(32 << 20); err != nil {
+			t.Fatalf("parse form: %v", err)
+		}
+		resp := h.handleValidate(context.Background(), createHandlerRequest(req))
+		rec := httptest.NewRecorder()
+		if err := resp.WriteTo(rec); err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+		body, _ := resp.Body().(ValidateResponse)
+		return body, rec.Body.String()
+	}
+	const note = "Structure checks were skipped"
+
+	if body, _ := run(nil, false); body.StructureSkipped {
+		t.Error("by default the structure check runs, but the response says it was skipped")
+	}
+	if _, page := run(nil, true); strings.Contains(page, note) {
+		t.Error("by default the page says structure checks were skipped")
+	}
+	off := map[string]string{"validateStructure": "off"}
+	if body, _ := run(off, false); !body.StructureSkipped {
+		t.Error("validateStructure=off: the response does not say the check was skipped")
+	}
+	if _, page := run(off, true); !strings.Contains(page, note) {
+		t.Errorf("validateStructure=off: the page does not say the check was skipped:\n%s", page)
+	}
+}
