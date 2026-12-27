@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -331,9 +332,9 @@ func TestSchemaUsagesFollowReferences(t *testing.T) {
 			schema: "Pet",
 			want: []SchemaUsage{
 				get("request body", ""),
-				get("parameter like", ""),
+				get("query parameter like", ""),
 				get("response 200", ""),
-				post("parameter like", ""),
+				post("query parameter like", ""),
 				post("response 201", "Pets"),
 			},
 		},
@@ -344,10 +345,10 @@ func TestSchemaUsagesFollowReferences(t *testing.T) {
 			schema: "Tag",
 			want: []SchemaUsage{
 				get("request body", "Pet"),
-				get("parameter like", "Pet"),
+				get("query parameter like", "Pet"),
 				get("response 200", ""),
-				post("parameter shared", ""),
-				post("parameter like", "Pet"),
+				post("query parameter shared", ""),
+				post("query parameter like", "Pet"),
 				post("response 201", "Loop"),
 			},
 		},
@@ -378,7 +379,7 @@ func TestSchemaUsagesFollowReferences(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.schema, func(t *testing.T) {
 			for range orderRuns {
-				if got := findSchemaUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
+				if got := listedUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
 					t.Fatalf("usages = %+v, want %+v", got, tt.want)
 				}
 			}
@@ -505,7 +506,7 @@ components:
 	for _, tt := range tests {
 		t.Run(tt.schema, func(t *testing.T) {
 			var got []string
-			for _, usage := range findSchemaUsages(analysis, tt.schema) {
+			for _, usage := range listedUsages(analysis, tt.schema) {
 				got = append(got, usage.PathTemplate)
 			}
 			if !slices.Equal(got, tt.want) {
@@ -585,7 +586,7 @@ definitions:
 
 	for _, tt := range tests {
 		t.Run(tt.schema, func(t *testing.T) {
-			if got := findSchemaUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
+			if got := listedUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
 				t.Errorf("usages = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -595,7 +596,7 @@ definitions:
 func TestPetstoreExampleListsTheArrayResponse(t *testing.T) {
 	analysis := analysisOf(t, "petstore-2", exampleSpec(t, "petstore-2.0.yaml"))
 	want := SchemaUsage{Method: "get", PathTemplate: "/pets", Context: "response 200"}
-	if got := findSchemaUsages(analysis, "Pet"); !slices.Contains(got, want) {
+	if got := listedUsages(analysis, "Pet"); !slices.Contains(got, want) {
 		t.Errorf("usages = %+v, want them to hold %+v", got, want)
 	}
 }
@@ -656,7 +657,7 @@ components:
 
 	for _, tt := range tests {
 		t.Run(tt.schema, func(t *testing.T) {
-			if got := findSchemaUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
+			if got := listedUsages(analysis, tt.schema); !slices.Equal(got, tt.want) {
 				t.Errorf("usages = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -694,7 +695,290 @@ components:
 `
 	analysis := analysisOf(t, "circle", spec)
 	want := []SchemaUsage{{Method: "get", PathTemplate: "/round", Context: "response 201"}}
-	if got := findSchemaUsages(analysis, "Pet"); !slices.Equal(got, want) {
+	if got := listedUsages(analysis, "Pet"); !slices.Equal(got, want) {
 		t.Errorf("usages = %+v, want %+v", got, want)
+	}
+}
+
+// listedUsages returns the usages the page lists for a schema.
+func listedUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsage {
+	usages, _ := findSchemaUsages(analysis, schemaName)
+	return usages
+}
+
+func TestSchemaUsagesFollowSharedHeadersAndChainedParameters(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info:
+  title: Shared
+  version: 1.0.0
+paths:
+  /direct:
+    get:
+      responses:
+        "200":
+          description: a response that references a shared header
+          headers:
+            X-Tag:
+              $ref: '#/components/headers/Tagged'
+  /nested:
+    get:
+      responses:
+        "200":
+          $ref: '#/components/responses/WithHeader'
+  /chained:
+    parameters:
+      - $ref: '#/components/parameters/Chain'
+      - $ref: '#/components/parameters/Circle'
+      - $ref: '#/components/parameters/Missing'
+    get:
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: ok
+    put:
+      parameters:
+        - name: page
+          in: header
+          schema:
+            $ref: '#/components/schemas/Tag'
+      responses:
+        "200":
+          description: ok
+components:
+  headers:
+    Tagged:
+      schema:
+        $ref: '#/components/schemas/Tag'
+    Again:
+      $ref: '#/components/headers/Tagged'
+  parameters:
+    Chain:
+      $ref: '#/components/parameters/Page'
+    Page:
+      name: page
+      in: query
+      schema:
+        $ref: '#/components/schemas/Tag'
+    Circle:
+      $ref: '#/components/parameters/Circle'
+  responses:
+    WithHeader:
+      description: a shared response whose header is shared too
+      headers:
+        X-Tag:
+          $ref: '#/components/headers/Again'
+  schemas:
+    Tag:
+      type: string
+`
+	analysis := analysisOf(t, "shared", spec)
+	want := []SchemaUsage{
+		// GET states its own query parameter named page, which replaces the
+		// path item's; PUT's is a header, so both count there.
+		{Method: "put", PathTemplate: "/chained", Context: "header parameter page"},
+		{Method: "put", PathTemplate: "/chained", Context: "query parameter page"},
+		{Method: "get", PathTemplate: "/direct", Context: "response 200"},
+		{Method: "get", PathTemplate: "/nested", Context: "response 200"},
+	}
+	if got := listedUsages(analysis, "Tag"); !slices.Equal(got, want) {
+		t.Errorf("usages = %+v, want %+v", got, want)
+	}
+}
+
+// A reference names an object of the kind its place takes: a schema's $ref
+// to a response is not a reference to anything a schema can be.
+func TestSchemaUsagesIgnoreAReferenceToAnotherKind(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info:
+  title: Kind
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/responses/Wrapped'
+components:
+  responses:
+    Wrapped:
+      description: wraps a schema
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Pet'
+  schemas:
+    Pet:
+      type: object
+`
+	analysis := analysisOf(t, "kind", spec)
+	if got := listedUsages(analysis, "Pet"); got != nil {
+		t.Errorf("usages = %+v, want none", got)
+	}
+}
+
+// manyResponses is one operation whose n responses all reference one shared
+// response, which names n schemas.
+func manyResponses(n int) string {
+	var spec strings.Builder
+	spec.WriteString("openapi: 3.0.3\ninfo:\n  title: Many\n  version: 1.0.0\npaths:\n  /many:\n    get:\n      responses:\n")
+	for i := range n {
+		fmt.Fprintf(&spec, "        \"%d\":\n          $ref: '#/components/responses/Shared'\n", 1000+i)
+	}
+	spec.WriteString("components:\n  responses:\n    Shared:\n      description: shared\n      content:\n        application/json:\n          schema:\n            allOf:\n")
+	for i := range n {
+		fmt.Fprintf(&spec, "              - $ref: '#/components/schemas/S%d'\n", i)
+	}
+	spec.WriteString("  schemas:\n    Lone:\n      type: string\n")
+	for i := range n {
+		fmt.Fprintf(&spec, "    S%d:\n      type: object\n      properties:\n        next:\n          $ref: '#/components/schemas/S%d'\n", i, (i+1)%n)
+	}
+	return spec.String()
+}
+
+// The search for one schema's usages reads each reference a bounded number of
+// times, so a document four times the size costs about four times as much. A
+// search that worked out, per response, every schema the response leads to
+// cost sixteen times as much, and minutes for a document under the upload
+// limit.
+func TestSchemaUsagesCostGrowsWithTheDocument(t *testing.T) {
+	cost := func(n int) float64 {
+		analysis := analysisOf(t, fmt.Sprintf("many-%d", n), manyResponses(n))
+		listedUsages(analysis, "Lone") // reads the document's references once
+		return testing.AllocsPerRun(3, func() {
+			listedUsages(analysis, "Lone")
+			listedUsages(analysis, "S0")
+		})
+	}
+	small, large := cost(100), cost(400)
+	if large > 8*small {
+		t.Errorf("400 responses cost %.0f allocations and 100 cost %.0f: more than 8 times as many", large, small)
+	}
+}
+
+func TestSchemaUsagesListedAreCapped(t *testing.T) {
+	const n = maxShownUsages + 50
+	analysis := analysisOf(t, "capped", manyResponses(n))
+
+	usages, omitted := findSchemaUsages(analysis, "S0")
+	if len(usages) != maxShownUsages || omitted != 50 {
+		t.Errorf("listed %d and omitted %d, want %d and 50", len(usages), omitted, maxShownUsages)
+	}
+	if first := (SchemaUsage{Method: "get", PathTemplate: "/many", Context: "response 1000"}); usages[0] != first {
+		t.Errorf("first usage = %+v, want %+v", usages[0], first)
+	}
+
+	h := newTestHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/explore/schema?h=capped&name=S0", nil)
+	rec := httptest.NewRecorder()
+	if err := h.handleExploreSchemaDetail(context.Background(), &builder.Request{HTTPRequest: req}).WriteTo(rec); err != nil {
+		t.Fatalf("WriteTo failed: %v", err)
+	}
+	if want := "and 50 more"; !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("schema detail does not say %q", want)
+	}
+}
+
+func TestSchemaUsagesNameTheFirstSchemaOnTheWay(t *testing.T) {
+	const spec = `openapi: 3.0.3
+info:
+  title: Through
+  version: 1.0.0
+paths:
+  /both-ways:
+    get:
+      responses:
+        "200":
+          description: the schema itself, after a schema that leads to it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Zed'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Target'
+  /shared:
+    get:
+      responses:
+        "200":
+          $ref: '#/components/responses/Outer'
+  /two:
+    get:
+      responses:
+        "200":
+          description: two schemas that lead to it, the later in name first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Zed'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/Abe'
+  /wrong-kind:
+    parameters:
+      - name: shared
+        in: query
+        schema:
+          $ref: '#/components/schemas/Target'
+    get:
+      parameters:
+        - $ref: '#/components/schemas/Shared'
+      responses:
+        "200":
+          description: ok
+components:
+  parameters:
+    Shared:
+      name: shared
+      in: query
+      schema:
+        type: string
+  responses:
+    Outer:
+      $ref: '#/components/responses/Inner'
+    Inner:
+      description: a shared response reached through another
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/Zed'
+              - $ref: '#/components/schemas/Abe'
+  schemas:
+    Abe:
+      type: object
+      properties:
+        target:
+          $ref: '#/components/schemas/Target'
+    Shared:
+      type: string
+    Target:
+      type: object
+    Zed:
+      type: object
+      properties:
+        target:
+          $ref: '#/components/schemas/Target'
+`
+	analysis := analysisOf(t, "through", spec)
+	want := []SchemaUsage{
+		{Method: "get", PathTemplate: "/both-ways", Context: "response 200"},
+		{Method: "get", PathTemplate: "/shared", Context: "response 200", Through: "Abe"},
+		{Method: "get", PathTemplate: "/two", Context: "response 200", Through: "Abe"},
+		// The operation's entry references a schema, so it is no parameter
+		// and does not replace the path item's parameter of that name.
+		{Method: "get", PathTemplate: "/wrong-kind", Context: "query parameter shared"},
+	}
+	for range orderRuns {
+		if got := listedUsages(analysis, "Target"); !slices.Equal(got, want) {
+			t.Fatalf("usages = %+v, want %+v", got, want)
+		}
 	}
 }

@@ -76,7 +76,7 @@ type OAuthFlowInfo struct {
 type SchemaUsage struct {
 	Method       string
 	PathTemplate string
-	Context      string // e.g., "request body", "parameter limit", "response 200"
+	Context      string // e.g., "request body", "query parameter limit", "response 200"
 	// Through names the schema that leads to this one, when the place
 	// references this schema only by way of another.
 	Through string
@@ -589,12 +589,13 @@ func (h *Handler) handleExploreSchemaDetail(_ context.Context, req *builder.Requ
 	}
 
 	// Find usages of this schema
-	usages := findSchemaUsages(analysis, name)
+	usages, omitted := findSchemaUsages(analysis, name)
 
 	data := map[string]any{
-		"Name":   name,
-		"Schema": foundSchema,
-		"UsedIn": usages,
+		"Name":          name,
+		"Schema":        foundSchema,
+		"UsedIn":        usages,
+		"OmittedUsages": omitted,
 	}
 
 	return h.renderHTML("explore_schema_detail", data)
@@ -738,18 +739,24 @@ func formatTypeString(t any) string {
 	return ""
 }
 
+// maxShownUsages is how many usages a schema's detail lists. A document can
+// make the full list many times its own size (every operation of a path item
+// times every parameter of it), so the rest are counted.
+const maxShownUsages = 200
+
 // findSchemaUsages finds the operations that use the given schema in a
 // request body, a parameter or a response: referenced there, inside a schema
 // written there (an array's items, an allOf member), from a shared response,
-// request body or parameter, or through another named schema, which the usage
-// then names. Operations come in document order, and within one the request
-// body, the parameters, the responses by status code, then the default
-// response.
-func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsage {
+// request body, parameter or header, or through another named schema, which
+// the usage then names. Operations come in document order, and within one
+// the request body, the parameters, the responses by status code, then the
+// default response. It returns the first maxShownUsages of them and how many
+// more there are. refGraph says which references it does not read.
+func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) (listed []SchemaUsage, omitted int) {
 	if analysis == nil || analysis.Operations == nil {
-		return nil
+		return nil, 0
 	}
-	return analysis.references().usages(analysis.Operations.All, schemaName)
+	return analysis.references().usages(analysis.Operations.All, schemaName, maxShownUsages)
 }
 
 // handleExploreSecurityDetail renders the security scheme detail partial.

@@ -113,7 +113,7 @@ func TestSchemaUsagesAreListedByStatusCode(t *testing.T) {
 
 	for range orderRuns {
 		got := make([]string, 0, len(want))
-		for _, usage := range findSchemaUsages(analysis, "Pet") {
+		for _, usage := range listedUsages(analysis, "Pet") {
 			got = append(got, usage.Context)
 		}
 		if !slices.Equal(got, want) {
@@ -132,7 +132,7 @@ func usagesOf(t *testing.T, spec, schemaName string) []SchemaUsage {
 	if err != nil {
 		t.Fatalf("failed to collect operations: %v", err)
 	}
-	return findSchemaUsages(&ExploreAnalysis{ParseResult: parseResult, Operations: operations}, schemaName)
+	return listedUsages(&ExploreAnalysis{ParseResult: parseResult, Operations: operations}, schemaName)
 }
 
 func TestSchemaUsages(t *testing.T) {
@@ -230,7 +230,7 @@ components:
       type: object
 `,
 			want: []SchemaUsage{
-				{Method: "get", PathTemplate: "/pets", Context: "parameter like"},
+				{Method: "get", PathTemplate: "/pets", Context: "query parameter like"},
 			},
 		},
 		{

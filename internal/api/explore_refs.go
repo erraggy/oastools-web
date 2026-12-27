@@ -61,6 +61,7 @@ const (
 	refResponse
 	refRequestBody
 	refParameter
+	refHeader
 )
 
 // refTarget names a reusable object of the document.
@@ -82,6 +83,13 @@ type refSite struct {
 
 // refGraph records which reusable objects each place in the document
 // references, as written: nothing is followed while it is built.
+//
+// It reads a $ref on a schema, response, request body, parameter and header,
+// to an object of that same kind under components (or the OAS 2.0 root). Not
+// read, so a schema used only that way shows no usage for it: a discriminator
+// mapping, a reference into paths, a media type under components (OAS 3.2),
+// a path item's own $ref, $dynamicRef, and a schema nested deeper than the
+// walker descends.
 type refGraph struct {
 	// pointers holds, per kind, where a local reference to that kind begins.
 	pointers map[string]refKind
@@ -90,6 +98,7 @@ type refGraph struct {
 	responses  map[string]*parser.Response
 	bodies     map[string]*parser.RequestBody
 	parameters map[string]*parser.Parameter
+	headers    map[string]*parser.Header
 
 	// componentOf names the reusable object a node is, by its address.
 	componentOf map[any]refTarget
@@ -98,6 +107,10 @@ type refGraph struct {
 	// reusable object and each site, in the order the walk met them.
 	fromComponent map[refTarget][]refTarget
 	fromSite      map[refSite][]refTarget
+
+	// referencedBy is fromComponent the other way round: the reusable
+	// objects that reference each one.
+	referencedBy map[refTarget][]refTarget
 
 	// itemOf is the path item an operation belongs to.
 	itemOf map[*parser.Operation]*parser.PathItem
@@ -109,6 +122,7 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 		componentOf:   make(map[any]refTarget),
 		fromComponent: make(map[refTarget][]refTarget),
 		fromSite:      make(map[refSite][]refTarget),
+		referencedBy:  make(map[refTarget][]refTarget),
 		itemOf:        make(map[*parser.Operation]*parser.PathItem),
 	}
 	if result == nil {
@@ -120,12 +134,14 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 			"#/components/responses/":     refResponse,
 			"#/components/requestBodies/": refRequestBody,
 			"#/components/parameters/":    refParameter,
+			"#/components/headers/":       refHeader,
 		}
 		if doc.Components != nil {
 			g.schemas = doc.Components.Schemas
 			g.responses = doc.Components.Responses
 			g.bodies = doc.Components.RequestBodies
 			g.parameters = doc.Components.Parameters
+			g.headers = doc.Components.Headers
 		}
 	} else if doc, ok := result.OAS2Document(); ok {
 		g.pointers = map[string]refKind{
@@ -158,6 +174,11 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 			g.componentOf[node] = refTarget{refParameter, name}
 		}
 	}
+	for name, node := range g.headers {
+		if node != nil {
+			g.componentOf[node] = refTarget{refHeader, name}
+		}
+	}
 
 	// The walk fails only for a document it cannot read, which has no
 	// references to record either.
@@ -170,33 +191,45 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 			return walker.Continue
 		}),
 		walker.WithSchemaHandler(func(wc *walker.WalkContext, schema *parser.Schema) walker.Action {
-			g.record(wc, schema, schema.Ref)
+			g.record(wc, schema, refSchema, schema.Ref)
 			return walker.Continue
 		}),
 		walker.WithResponseHandler(func(wc *walker.WalkContext, response *parser.Response) walker.Action {
-			g.record(wc, response, response.Ref)
+			g.record(wc, response, refResponse, response.Ref)
 			return walker.Continue
 		}),
 		walker.WithRequestBodyHandler(func(wc *walker.WalkContext, body *parser.RequestBody) walker.Action {
-			g.record(wc, body, body.Ref)
+			g.record(wc, body, refRequestBody, body.Ref)
 			return walker.Continue
 		}),
 		walker.WithParameterHandler(func(wc *walker.WalkContext, param *parser.Parameter) walker.Action {
-			g.record(wc, param, param.Ref)
+			g.record(wc, param, refParameter, param.Ref)
+			return walker.Continue
+		}),
+		walker.WithHeaderHandler(func(wc *walker.WalkContext, header *parser.Header) walker.Action {
+			g.record(wc, header, refHeader, header.Ref)
 			return walker.Continue
 		}),
 	)
+
+	for component, targets := range g.fromComponent {
+		for _, target := range targets {
+			g.referencedBy[target] = append(g.referencedBy[target], component)
+		}
+	}
 	return g
 }
 
-// record files the reference written on node under the place that holds it.
-func (g *refGraph) record(wc *walker.WalkContext, node any, ref string) {
+// record files the reference written on node, which is of the given kind,
+// under the place that holds it. A reference to another kind of object (a
+// schema's $ref to a response) is not one the place can take, and is left out.
+func (g *refGraph) record(wc *walker.WalkContext, node any, kind refKind, ref string) {
 	// Most nodes hold no reference, and need no walk up their ancestors.
 	if ref == "" {
 		return
 	}
 	target, ok := g.target(ref)
-	if !ok {
+	if !ok || target.kind != kind {
 		return
 	}
 
@@ -276,75 +309,104 @@ func (g *refGraph) holds(target refTarget) bool {
 		_, ok = g.bodies[target.name]
 	case refParameter:
 		_, ok = g.parameters[target.name]
+	case refHeader:
+		_, ok = g.headers[target.name]
 	}
 	return ok
 }
 
-// firstSchemas returns the named schemas the given references lead to
-// without passing through another schema: a shared response, request body or
-// parameter is followed, a schema is where it stops.
-func (g *refGraph) firstSchemas(targets []refTarget) map[string]bool {
-	schemas := make(map[string]bool)
-	seen := make(map[refTarget]bool)
-	var follow func(targets []refTarget)
-	follow = func(targets []refTarget) {
-		for _, target := range targets {
-			if seen[target] {
-				continue
+// sharedLeadingTo visits the shared objects (not schemas) from which
+// references reach the given object without a schema between. mark is called
+// for each one and says whether to go on from it, which it refuses for an
+// object it has seen.
+func (g *refGraph) sharedLeadingTo(to refTarget, mark func(refTarget) bool) {
+	queue := []refTarget{to}
+	for len(queue) > 0 {
+		at := queue[0]
+		queue = queue[1:]
+		for _, by := range g.referencedBy[at] {
+			if by.kind != refSchema && mark(by) {
+				queue = append(queue, by)
 			}
-			seen[target] = true
-			if target.kind == refSchema {
-				schemas[target.name] = true
-				continue
-			}
-			follow(g.fromComponent[target])
 		}
 	}
-	follow(targets)
-	return schemas
 }
 
-// leadingTo returns the named schemas from which a chain of references
-// reaches the given schema, the schema itself not among them unless it
-// reaches itself.
-func (g *refGraph) leadingTo(schemaName string) map[string]bool {
-	// Which schemas reference each schema, shared objects followed.
-	referencedBy := make(map[string][]string)
-	for component := range g.fromComponent {
-		if component.kind != refSchema {
-			continue
-		}
-		for name := range g.firstSchemas(g.fromComponent[component]) {
-			referencedBy[name] = append(referencedBy[name], component.name)
-		}
-	}
+// reach says, for one schema, what a reference to each reusable object means.
+type reach struct {
+	// direct holds the schema itself and the shared objects that lead to it
+	// without another schema between.
+	direct map[refTarget]bool
+	// through holds the objects that lead to it by way of another schema,
+	// each with the schema the way goes through first: the first in order of
+	// name, where an object leads to several. An object in direct may be
+	// here too, and direct is asked first.
+	through map[refTarget]string
+}
 
-	leading := make(map[string]bool)
-	queue := []string{schemaName}
+// reachOf works out the reach of the named schema by following references
+// backwards from it, each reference once per pass.
+func (g *refGraph) reachOf(schemaName string) reach {
+	schema := refTarget{refSchema, schemaName}
+	r := reach{direct: map[refTarget]bool{schema: true}, through: make(map[refTarget]string)}
+	g.sharedLeadingTo(schema, func(shared refTarget) bool {
+		if r.direct[shared] {
+			return false
+		}
+		r.direct[shared] = true
+		return true
+	})
+
+	// Every schema from which a chain of references reaches this one.
+	var leading []string
+	seen := make(map[refTarget]bool)
+	queue := []refTarget{schema}
 	for len(queue) > 0 {
-		name := queue[0]
+		at := queue[0]
 		queue = queue[1:]
-		for _, from := range referencedBy[name] {
-			if !leading[from] {
-				leading[from] = true
-				queue = append(queue, from)
+		for _, by := range g.referencedBy[at] {
+			if seen[by] {
+				continue
+			}
+			seen[by] = true
+			queue = append(queue, by)
+			if by.kind == refSchema {
+				leading = append(leading, by.name)
 			}
 		}
 	}
-	return leading
+
+	// In order of name, so that an object leading to several is filed under
+	// the first of them.
+	slices.Sort(leading)
+	for _, name := range leading {
+		from := refTarget{refSchema, name}
+		r.through[from] = name
+		g.sharedLeadingTo(from, func(shared refTarget) bool {
+			if _, filed := r.through[shared]; filed {
+				return false
+			}
+			r.through[shared] = name
+			return true
+		})
+	}
+	return r
 }
 
 // parameter returns the parameter an entry of a parameters list stands for:
-// the entry, or the shared parameter it references.
+// the entry, or the shared parameter its reference leads to, which may be a
+// reference in turn. It is nil for a reference that leads to none.
 func (g *refGraph) parameter(entry *parser.Parameter) *parser.Parameter {
-	if entry == nil || entry.Ref == "" {
-		return entry
+	seen := make(map[string]bool)
+	for entry != nil && entry.Ref != "" {
+		target, ok := g.target(entry.Ref)
+		if !ok || target.kind != refParameter || seen[target.name] {
+			return nil
+		}
+		seen[target.name] = true
+		entry = g.parameters[target.name]
 	}
-	target, ok := g.target(entry.Ref)
-	if !ok || target.kind != refParameter {
-		return nil
-	}
-	return g.parameters[target.name]
+	return entry
 }
 
 // usageSite is one place of an operation a schema can be used in.
@@ -356,7 +418,8 @@ type usageSite struct {
 // sites returns the places of an operation that hold references: the request
 // body, each parameter, each response by status code, then the default
 // response. A path item's parameter counts for the operation unless the
-// operation states one of the same name and location.
+// operation states one of the same name and location. A response's headers
+// are part of the response.
 func (g *refGraph) sites(op *parser.Operation) []usageSite {
 	body := usageSite{context: "request body"}
 	body.targets = append(body.targets, g.fromSite[refSite{holder: op, body: true}]...)
@@ -379,7 +442,8 @@ func (g *refGraph) sites(op *parser.Operation) []usageSite {
 				body.targets = append(body.targets, targets...)
 				continue
 			}
-			params = append(params, usageSite{context: "parameter " + param.Name, targets: targets})
+			label := strings.TrimSpace(param.In + " parameter " + param.Name)
+			params = append(params, usageSite{context: label, targets: targets})
 		}
 	}
 	addParameters(op, op.Parameters)
@@ -406,27 +470,38 @@ func (g *refGraph) sites(op *parser.Operation) []usageSite {
 	return sites
 }
 
-// usages finds where the operations use the named schema.
-func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string) []SchemaUsage {
-	leading := g.leadingTo(schemaName)
+// usages finds where the operations use the named schema. It returns at
+// most limit of them, and how many more there are.
+func (g *refGraph) usages(operations []*walker.OperationInfo, schemaName string, limit int) (listed []SchemaUsage, omitted int) {
+	r := g.reachOf(schemaName)
 
-	var usages []SchemaUsage
 	for _, info := range operations {
 		for _, site := range g.sites(info.Operation) {
-			first := g.firstSchemas(site.targets)
-			usage := SchemaUsage{Method: info.Method, PathTemplate: info.PathTemplate, Context: site.context}
-			if !first[schemaName] {
-				// Reached through another schema: name the first of
-				// those the site references, in order of name.
-				through := slices.Sorted(maps.Keys(first))
-				at := slices.IndexFunc(through, func(name string) bool { return leading[name] })
-				if at < 0 {
-					continue
+			through, used := "", false
+			for _, target := range site.targets {
+				if r.direct[target] {
+					through, used = "", true
+					break
 				}
-				usage.Through = through[at]
+				// Reached through another schema: name the first of
+				// those the site leads to, in order of name.
+				if name, ok := r.through[target]; ok && (!used || name < through) {
+					through, used = name, true
+				}
 			}
-			usages = append(usages, usage)
+			switch {
+			case !used:
+			case len(listed) == limit:
+				omitted++
+			default:
+				listed = append(listed, SchemaUsage{
+					Method:       info.Method,
+					PathTemplate: info.PathTemplate,
+					Context:      site.context,
+					Through:      through,
+				})
+			}
 		}
 	}
-	return usages
+	return listed, omitted
 }
