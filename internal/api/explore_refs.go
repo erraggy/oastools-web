@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/erraggy/oastools/parser"
 	"github.com/erraggy/oastools/walker"
@@ -64,10 +65,53 @@ const (
 	refHeader
 )
 
-// refTarget names a reusable object of the document.
-type refTarget struct {
+// refTarget is a reusable object of the document, as its number in
+// refGraph.named. A name is of any length and many references can share one
+// by a YAML alias, so everything worked out for a request goes by the number.
+type refTarget int
+
+// namedTarget is what a refTarget numbers.
+type namedTarget struct {
 	kind refKind
 	name string
+}
+
+// textAt is where a string's bytes are, which says two strings are one text
+// without reading them. A YAML alias gives every place that uses it the same
+// bytes, so a long text repeated that way is read once.
+type textAt struct {
+	data *byte
+	size int
+}
+
+func placeOf(text string) textAt {
+	// The address is only compared with other addresses. Nothing is read
+	// or written through it.
+	return textAt{unsafe.StringData(text), len(text)} //nolint:gosec // G103: see above
+}
+
+// texts numbers each distinct text it is asked about.
+type texts struct {
+	seen   map[textAt]int
+	number map[string]int
+}
+
+func newTexts() *texts {
+	return &texts{seen: make(map[textAt]int), number: make(map[string]int)}
+}
+
+func (t *texts) of(text string) int {
+	where := placeOf(text)
+	if number, ok := t.seen[where]; ok {
+		return number
+	}
+	number, ok := t.number[text]
+	if !ok {
+		number = len(t.number)
+		t.number[text] = number
+	}
+	t.seen[where] = number
+	return number
 }
 
 // refSite is a place in an operation, or among a path item's parameters, that
@@ -100,6 +144,15 @@ type refGraph struct {
 	parameters map[string]*parser.Parameter
 	headers    map[string]*parser.Header
 
+	// named holds every reusable object, and targetOf its number.
+	named    []namedTarget
+	targetOf map[namedTarget]refTarget
+
+	// read holds what each reference text met while the graph was built
+	// leads to, so that a request reads none again.
+	read     map[textAt]readRef
+	building bool
+
 	// componentOf names the reusable object a node is, by its address.
 	componentOf map[any]refTarget
 
@@ -121,6 +174,12 @@ type refGraph struct {
 	itemOf map[*parser.Operation]*parser.PathItem
 }
 
+// readRef is what a reference text leads to, and whether to anything.
+type readRef struct {
+	target refTarget
+	ok     bool
+}
+
 // newRefGraph reads every reference in the document once.
 func newRefGraph(result *parser.ParseResult) *refGraph {
 	g := &refGraph{
@@ -129,10 +188,14 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 		fromSite:      make(map[refSite][]refTarget),
 		referencedBy:  make(map[refTarget][]refTarget),
 		itemOf:        make(map[*parser.Operation]*parser.PathItem),
+		targetOf:      make(map[namedTarget]refTarget),
+		read:          make(map[textAt]readRef),
 	}
 	if result == nil {
 		return g
 	}
+	g.building = true
+	defer func() { g.building = false }()
 	if doc, ok := result.OAS3Document(); ok {
 		g.pointers = map[string]refKind{
 			"#/components/schemas/":       refSchema,
@@ -158,32 +221,7 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 		g.responses = doc.Responses
 		g.parameters = doc.Parameters
 	}
-	// A blank entry is a nil pointer, which names nothing.
-	for name, node := range g.schemas {
-		if node != nil {
-			g.componentOf[node] = refTarget{refSchema, name}
-		}
-	}
-	for name, node := range g.responses {
-		if node != nil {
-			g.componentOf[node] = refTarget{refResponse, name}
-		}
-	}
-	for name, node := range g.bodies {
-		if node != nil {
-			g.componentOf[node] = refTarget{refRequestBody, name}
-		}
-	}
-	for name, node := range g.parameters {
-		if node != nil {
-			g.componentOf[node] = refTarget{refParameter, name}
-		}
-	}
-	for name, node := range g.headers {
-		if node != nil {
-			g.componentOf[node] = refTarget{refHeader, name}
-		}
-	}
+	g.numberComponents()
 
 	// The walk fails only for a document it cannot read, which has no
 	// references to record either.
@@ -226,6 +264,35 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 	return g
 }
 
+// numberComponents gives every reusable object its number, in order of kind
+// and name, and files each one that has a value under its address. A blank
+// entry is a nil pointer: it has a name, and is no node.
+func (g *refGraph) numberComponents() {
+	number := func(kind refKind, name string, node any, blank bool) {
+		named := namedTarget{kind, name}
+		g.targetOf[named] = refTarget(len(g.named))
+		if !blank {
+			g.componentOf[node] = g.targetOf[named]
+		}
+		g.named = append(g.named, named)
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.schemas)) {
+		number(refSchema, name, g.schemas[name], g.schemas[name] == nil)
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.responses)) {
+		number(refResponse, name, g.responses[name], g.responses[name] == nil)
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.bodies)) {
+		number(refRequestBody, name, g.bodies[name], g.bodies[name] == nil)
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.parameters)) {
+		number(refParameter, name, g.parameters[name], g.parameters[name] == nil)
+	}
+	for _, name := range slices.Sorted(maps.Keys(g.headers)) {
+		number(refHeader, name, g.headers[name], g.headers[name] == nil)
+	}
+}
+
 // resolveSharedParameters follows each chain of shared parameters once, and
 // files every parameter on it under where it ends.
 func (g *refGraph) resolveSharedParameters() {
@@ -253,10 +320,10 @@ func (g *refGraph) resolveSharedParameters() {
 				break
 			}
 			target, ok := g.target(param.Ref)
-			if !ok || target.kind != refParameter {
+			if !ok || g.named[target].kind != refParameter {
 				break
 			}
-			at = target.name
+			at = g.named[target].name
 		}
 		for _, at := range chain {
 			g.sharedParameter[at] = end
@@ -273,7 +340,7 @@ func (g *refGraph) record(wc *walker.WalkContext, node any, kind refKind, ref st
 		return
 	}
 	target, ok := g.target(ref)
-	if !ok || target.kind != kind {
+	if !ok || g.named[target].kind != kind {
 		return
 	}
 
@@ -317,14 +384,21 @@ func (g *refGraph) record(wc *walker.WalkContext, node any, kind refKind, ref st
 // reference to the object. The name is tried as written first, then
 // percent-decoded, since a name may itself hold percent text.
 func (g *refGraph) target(ref string) (refTarget, bool) {
-	if target, ok := g.targetAsWritten(ref); ok {
-		return target, true
+	where := placeOf(ref)
+	if found, ok := g.read[where]; ok {
+		return found.target, found.ok
 	}
-	decoded, err := url.PathUnescape(ref)
-	if err != nil || decoded == ref {
-		return refTarget{}, false
+	target, ok := g.targetAsWritten(ref)
+	if !ok {
+		if decoded, err := url.PathUnescape(ref); err == nil && decoded != ref {
+			target, ok = g.targetAsWritten(decoded)
+		}
 	}
-	return g.targetAsWritten(decoded)
+	// A request only reads the graph, which requests share.
+	if g.building {
+		g.read[where] = readRef{target, ok}
+	}
+	return target, ok
 }
 
 func (g *refGraph) targetAsWritten(ref string) (refTarget, bool) {
@@ -336,27 +410,10 @@ func (g *refGraph) targetAsWritten(ref string) (refTarget, bool) {
 		token, _, _ := strings.Cut(rest, "/")
 		// RFC 6901: ~1 is a slash and ~0 a tilde, replaced in that order.
 		name := strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
-		target := refTarget{kind, name}
-		return target, g.holds(target)
+		target, ok := g.targetOf[namedTarget{kind, name}]
+		return target, ok
 	}
-	return refTarget{}, false
-}
-
-func (g *refGraph) holds(target refTarget) bool {
-	var ok bool
-	switch target.kind {
-	case refSchema:
-		_, ok = g.schemas[target.name]
-	case refResponse:
-		_, ok = g.responses[target.name]
-	case refRequestBody:
-		_, ok = g.bodies[target.name]
-	case refParameter:
-		_, ok = g.parameters[target.name]
-	case refHeader:
-		_, ok = g.headers[target.name]
-	}
-	return ok
+	return 0, false
 }
 
 // sharedLeadingTo visits the shared objects (not schemas) from which
@@ -369,7 +426,7 @@ func (g *refGraph) sharedLeadingTo(to refTarget, mark func(refTarget) bool) {
 		at := queue[0]
 		queue = queue[1:]
 		for _, by := range g.referencedBy[at] {
-			if by.kind != refSchema && mark(by) {
+			if g.named[by].kind != refSchema && mark(by) {
 				queue = append(queue, by)
 			}
 		}
@@ -382,17 +439,21 @@ type reach struct {
 	// without another schema between.
 	direct map[refTarget]bool
 	// through holds the objects that lead to it by way of another schema,
-	// each with the schema the way goes through first: the first in order of
-	// name, where an object leads to several. An object in direct may be
-	// here too, and direct is asked first.
+	// each with the name of the schema the way goes through first: the first
+	// in order of name, where an object leads to several. An object in
+	// direct may be here too, and direct is asked first.
 	through map[refTarget]string
 }
 
 // reachOf works out the reach of the named schema by following references
 // backwards from it, each reference once per pass.
 func (g *refGraph) reachOf(schemaName string) reach {
-	schema := refTarget{refSchema, schemaName}
-	r := reach{direct: map[refTarget]bool{schema: true}, through: make(map[refTarget]string)}
+	r := reach{direct: make(map[refTarget]bool), through: make(map[refTarget]string)}
+	schema, ok := g.targetOf[namedTarget{refSchema, schemaName}]
+	if !ok {
+		return r
+	}
+	r.direct[schema] = true
 	g.sharedLeadingTo(schema, func(shared refTarget) bool {
 		if r.direct[shared] {
 			return false
@@ -402,7 +463,7 @@ func (g *refGraph) reachOf(schemaName string) reach {
 	})
 
 	// Every schema from which a chain of references reaches this one.
-	var leading []string
+	var leading []refTarget
 	seen := make(map[refTarget]bool)
 	queue := []refTarget{schema}
 	for len(queue) > 0 {
@@ -414,17 +475,19 @@ func (g *refGraph) reachOf(schemaName string) reach {
 			}
 			seen[by] = true
 			queue = append(queue, by)
-			if by.kind == refSchema {
-				leading = append(leading, by.name)
+			if g.named[by].kind == refSchema {
+				leading = append(leading, by)
 			}
 		}
 	}
 
 	// In order of name, so that an object leading to several is filed under
 	// the first of them.
-	slices.Sort(leading)
-	for _, name := range leading {
-		from := refTarget{refSchema, name}
+	slices.SortFunc(leading, func(a, b refTarget) int {
+		return strings.Compare(g.named[a].name, g.named[b].name)
+	})
+	for _, from := range leading {
+		name := g.named[from].name
 		r.through[from] = name
 		g.sharedLeadingTo(from, func(shared refTarget) bool {
 			if _, filed := r.through[shared]; filed {
@@ -445,10 +508,10 @@ func (g *refGraph) parameter(entry *parser.Parameter) *parser.Parameter {
 		return entry
 	}
 	target, ok := g.target(entry.Ref)
-	if !ok || target.kind != refParameter {
+	if !ok || g.named[target].kind != refParameter {
 		return nil
 	}
-	return g.sharedParameter[target.name]
+	return g.sharedParameter[g.named[target].name]
 }
 
 // use is what one place means for the schema asked about.
@@ -486,32 +549,23 @@ func (r reach) useOf(targets []refTarget) use {
 }
 
 // parameterKeys numbers each name and location a parameter has, which is
-// what an operation's parameter replaces a path item's by. A parameter is
-// read once however many entries stand for it, so that a long name shared by
-// many entries is not compared again for each.
+// what an operation's parameter replaces a path item's by.
 type parameterKeys struct {
-	ofParameter map[*parser.Parameter]int
-	ofKey       map[[2]string]int
+	texts  *texts
+	number map[[2]int]int
 }
 
 func newParameterKeys() *parameterKeys {
-	return &parameterKeys{
-		ofParameter: make(map[*parser.Parameter]int),
-		ofKey:       make(map[[2]string]int),
-	}
+	return &parameterKeys{texts: newTexts(), number: make(map[[2]int]int)}
 }
 
 func (k *parameterKeys) of(param *parser.Parameter) int {
-	if key, ok := k.ofParameter[param]; ok {
-		return key
-	}
-	named := [2]string{param.Name, param.In}
-	key, ok := k.ofKey[named]
+	named := [2]int{k.texts.of(param.Name), k.texts.of(param.In)}
+	key, ok := k.number[named]
 	if !ok {
-		key = len(k.ofKey)
-		k.ofKey[named] = key
+		key = len(k.number)
+		k.number[named] = key
 	}
-	k.ofParameter[param] = key
 	return key
 }
 

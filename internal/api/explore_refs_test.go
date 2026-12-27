@@ -1211,6 +1211,7 @@ func TestSharedParameterNameIsReadOnce(t *testing.T) {
 	g := newRefGraph(nil)
 	g.pointers = map[string]refKind{"#/components/parameters/": refParameter}
 	g.parameters = map[string]*parser.Parameter{"P": shared}
+	g.numberComponents()
 	g.resolveSharedParameters()
 
 	entry := &parser.Parameter{Ref: "#/components/parameters/P"}
@@ -1229,21 +1230,128 @@ func TestSharedParameterNameIsReadOnce(t *testing.T) {
 	}
 }
 
+// A YAML alias gives every place that uses it the same text, so a document
+// can repeat a name or a reference of any length at the cost of a few bytes
+// each. Such a text is read once: reading it again at each place is the number
+// of places times its length in steps and allocates nothing, so this test
+// measures time, with a wide margin.
+func TestARepeatedLongTextIsReadOnce(t *testing.T) {
+	const places = 20000
+	long := strings.Repeat("n", 8<<20)
+	toSchema := "#/components/schemas/" + long
+	toParameter := "#/components/parameters/" + long
+
+	// Parameters of their own that share a name, and name the schema by a
+	// shared reference; then entries that share a reference to one parameter.
+	// A few short names come first: a lookup among a handful of names
+	// compares them where they lie and reads none.
+	parameters := make([]*parser.Parameter, 0, 20+2*places)
+	for i := range 20 {
+		parameters = append(parameters, &parser.Parameter{Name: fmt.Sprintf("p%d", i), In: "query"})
+	}
+	for range places {
+		parameters = append(parameters, &parser.Parameter{
+			Name: long, In: "query", Schema: &parser.Schema{Ref: toSchema},
+		})
+	}
+	for range places {
+		parameters = append(parameters, &parser.Parameter{Ref: toParameter})
+	}
+	item := &parser.PathItem{
+		Parameters: parameters,
+		Get: &parser.Operation{
+			Parameters: parameters,
+			Responses:  &parser.Responses{Codes: map[string]*parser.Response{"200": {Description: "ok"}}},
+		},
+	}
+	result := &parser.ParseResult{
+		Version:    "3.0.3",
+		OASVersion: parser.OASVersion303,
+		Document: &parser.OAS3Document{
+			OpenAPI:    "3.0.3",
+			OASVersion: parser.OASVersion303,
+			Info:       &parser.Info{Title: "Repeated", Version: "1"},
+			Paths:      parser.Paths{"/many": item},
+			Components: &parser.Components{
+				Schemas:    map[string]*parser.Schema{long: {Type: "object"}},
+				Parameters: map[string]*parser.Parameter{long: {Name: "other", In: "query", Schema: &parser.Schema{Ref: toSchema}}},
+			},
+		},
+	}
+	operations := []*walker.OperationInfo{{Operation: item.Get, Method: "get", PathTemplate: "/many"}}
+
+	start := time.Now()
+	g := newRefGraph(result)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("reading the references of %d places took %v", 2*places, took)
+	}
+	start = time.Now()
+	listed, omitted := g.usages(operations, long, maxShownUsages)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("finding the usages in %d places took %v", 2*places, took)
+	}
+	// The operation states every one of its path item's parameters again.
+	if len(listed) != maxShownUsages || omitted != 2*places-maxShownUsages {
+		t.Errorf("listed %d and omitted %d, want %d and %d", len(listed), omitted, maxShownUsages, 2*places-maxShownUsages)
+	}
+
+	// Requests share the graph, so a reference none of them met while it
+	// was built is read without being kept.
+	kept := len(g.read)
+	if _, ok := g.target("#/components/schemas/Unseen"); ok || len(g.read) != kept {
+		t.Errorf("a reference read for a request was found (%t) or kept (%d, was %d)", ok, len(g.read), kept)
+	}
+}
+
+// A reference that leads nowhere still leads nowhere the second time its text
+// is met, which a YAML alias arranges.
+func TestSchemaUsagesReadARepeatedDanglingReferenceAlike(t *testing.T) {
+	spec := `openapi: 3.0.3
+info:
+  title: Dangling
+  version: 1.0.0
+x-missing: &missing '#/components/schemas/Missing'
+paths:
+  /pets:
+    get:
+      parameters:
+        - name: a
+          in: query
+          schema:
+            $ref: *missing
+        - name: b
+          in: query
+          schema:
+            $ref: *missing
+      responses:
+        "200":
+          description: ok
+components:
+  schemas:
+    Pet:
+      type: object
+`
+	analysis := analysisOf(t, "dangling", spec)
+	if got := listedUsages(analysis, "Pet"); len(got) != 0 {
+		t.Errorf("usages = %+v, want none", got)
+	}
+}
+
 // A chain of shared parameters is followed once however many of its members
 // are asked about. Following it from each member anew is the square of its
 // length in steps, which at this length is minutes and allocates little, so
 // this test measures time, with a wide margin.
 func TestSharedParameterChainIsFollowedOnce(t *testing.T) {
 	const n = 40000
-	g := &refGraph{
-		pointers:   map[string]refKind{"#/components/parameters/": refParameter},
-		parameters: make(map[string]*parser.Parameter, n),
-	}
+	g := newRefGraph(nil)
+	g.pointers = map[string]refKind{"#/components/parameters/": refParameter}
+	g.parameters = make(map[string]*parser.Parameter, n)
 	for i := range n - 1 {
 		g.parameters[fmt.Sprintf("P%d", i)] = &parser.Parameter{Ref: fmt.Sprintf("#/components/parameters/P%d", i+1)}
 	}
 	last := &parser.Parameter{Name: "last", In: "query"}
 	g.parameters[fmt.Sprintf("P%d", n-1)] = last
+	g.numberComponents()
 
 	start := time.Now()
 	g.resolveSharedParameters()
