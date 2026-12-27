@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -13,7 +14,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// RateLimiter implements per-IP rate limiting using token buckets.
+// RateLimiter implements rate limiting per visitor using token buckets. A
+// visitor is an IPv4 address or an IPv6 /64 network (limitKey).
 type RateLimiter struct {
 	visitors sync.Map
 	rate     rate.Limit
@@ -113,7 +115,7 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 		}
 
 		ip := realIP(r)
-		limiter := rl.getVisitor(ip)
+		limiter := rl.getVisitor(limitKey(ip))
 
 		if !limiter.Allow() {
 			slog.Warn("rate limit exceeded", "ip", ip, "path", r.URL.Path)
@@ -146,6 +148,32 @@ func realIP(r *http.Request) string {
 		return r.RemoteAddr[:idx]
 	}
 	return r.RemoteAddr
+}
+
+// ipv6VisitorBits is how much of an IPv6 address names one visitor. A single
+// customer is routinely given a whole /64, so the addresses inside one are
+// limited together.
+const ipv6VisitorBits = 64
+
+// limitKey returns what the address realIP gave is limited by: an IPv4
+// address itself, and the /64 network of an IPv6 address. Text that is no
+// address is its own key.
+func limitKey(ip string) string {
+	text := ip
+	if inner, ok := strings.CutPrefix(text, "["); ok {
+		if inner, ok = strings.CutSuffix(inner, "]"); ok {
+			text = inner
+		}
+	}
+	addr, err := netip.ParseAddr(text)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, ipv6VisitorBits).Masked().String()
 }
 
 // Recovery catches panics and returns 500 Internal Server Error.

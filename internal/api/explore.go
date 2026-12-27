@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,7 +199,8 @@ func getVersionString(result *parser.ParseResult) string {
 	return result.Version
 }
 
-// extractSecuritySchemes extracts security scheme info from the parse result.
+// extractSecuritySchemes extracts security scheme info from the parse result,
+// in order of scheme name.
 func extractSecuritySchemes(result *parser.ParseResult, operations *walker.OperationCollector) []SecuritySchemeInfo {
 	if result == nil {
 		return nil
@@ -223,7 +226,8 @@ func extractSecuritySchemes(result *parser.ParseResult, operations *walker.Opera
 
 	// Build security scheme info list
 	securityInfos := make([]SecuritySchemeInfo, 0, len(schemes))
-	for name, scheme := range schemes {
+	for _, name := range slices.Sorted(maps.Keys(schemes)) {
+		scheme := schemes[name]
 		if scheme == nil {
 			continue
 		}
@@ -724,38 +728,63 @@ func formatTypeString(t any) string {
 	return ""
 }
 
-// findSchemaUsages finds all operations that reference the given schema.
+// findSchemaUsages finds the operations whose request body or response is a
+// $ref to the given schema, each place once. A reference from deeper inside
+// (an array's items, a shared response) is not followed. Operations come in
+// document order, and within one the request body, then the responses by
+// status code, then the default response.
 func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsage {
 	var usages []SchemaUsage
 	refSuffix := "/" + schemaName
-
-	for _, op := range analysis.Operations.All {
-		// Check request body
-		if op.Operation.RequestBody != nil {
-			for _, mt := range op.Operation.RequestBody.Content {
-				if mt.Schema != nil && strings.HasSuffix(mt.Schema.Ref, refSuffix) {
-					usages = append(usages, SchemaUsage{
-						Method:       op.Method,
-						PathTemplate: op.PathTemplate,
-						Context:      "request body",
-					})
-				}
+	names := func(schema *parser.Schema) bool {
+		return schema != nil && strings.HasSuffix(schema.Ref, refSuffix)
+	}
+	// A media type written with no value is a nil entry of the map.
+	offers := func(content map[string]*parser.MediaType) bool {
+		for _, mt := range content {
+			if mt != nil && names(mt.Schema) {
+				return true
 			}
 		}
+		return false
+	}
 
-		// Check responses - note: Responses has Codes map and Default
-		if op.Operation.Responses != nil {
-			for status, resp := range op.Operation.Responses.Codes {
-				for _, mt := range resp.Content {
-					if mt.Schema != nil && strings.HasSuffix(mt.Schema.Ref, refSuffix) {
-						usages = append(usages, SchemaUsage{
-							Method:       op.Method,
-							PathTemplate: op.PathTemplate,
-							Context:      "response " + status,
-						})
-					}
-				}
+	for _, op := range analysis.Operations.All {
+		add := func(usageContext string) {
+			usages = append(usages, SchemaUsage{
+				Method:       op.Method,
+				PathTemplate: op.PathTemplate,
+				Context:      usageContext,
+			})
+		}
+
+		// OAS 3.x states the body in requestBody, OAS 2.0 in a body parameter.
+		inBody := op.Operation.RequestBody != nil && offers(op.Operation.RequestBody.Content)
+		for _, param := range op.Operation.Parameters {
+			if param != nil && param.In == parser.ParamInBody && names(param.Schema) {
+				inBody = true
 			}
+		}
+		if inBody {
+			add("request body")
+		}
+
+		responses := op.Operation.Responses
+		if responses == nil {
+			continue
+		}
+		// OAS 3.x states a response's schema per media type, OAS 2.0 on the
+		// response itself.
+		inResponse := func(resp *parser.Response) bool {
+			return resp != nil && (names(resp.Schema) || offers(resp.Content))
+		}
+		for _, status := range slices.Sorted(maps.Keys(responses.Codes)) {
+			if inResponse(responses.Codes[status]) {
+				add("response " + status)
+			}
+		}
+		if inResponse(responses.Default) {
+			add("response default")
 		}
 	}
 
