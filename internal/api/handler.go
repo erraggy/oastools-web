@@ -50,6 +50,8 @@ func NewHandler(cfg *config.Config, version string) (*Handler, error) {
 		},
 		// join concatenates slice elements with a separator
 		"join": strings.Join,
+		// hasSuffix reports whether a string ends with a suffix
+		"hasSuffix": strings.HasSuffix,
 		// contains checks if a string slice contains a specific item
 		"contains": slices.Contains[[]string, string],
 		// truncate shortens a string to max length, appending "..." if truncated
@@ -130,7 +132,7 @@ func NewHandler(cfg *config.Config, version string) (*Handler, error) {
 
 	// Parse each page template into a cloned base to avoid block collisions
 	pageTemplates := make(map[string]*template.Template)
-	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html", notFoundPage}
+	pages := []string{"index.html", "validate.html", "convert.html", "diff.html", "fix.html", "join.html", "overlay.html", "explore.html", "generate.html", "httpvalidate.html", notFoundPage}
 	for _, page := range pages {
 		// Clone base template so each page gets its own copy
 		clone, err := base.Clone()
@@ -184,7 +186,7 @@ func (h *Handler) buildServer() *builder.ServerBuilder {
 	srv := builder.NewServerBuilder(parser.OASVersion320, builder.WithoutValidation()).
 		SetTitle("oastools API").
 		SetVersion(h.version).
-		SetDescription("OpenAPI specification toolkit - validate, convert, diff, fix, join, and overlay specs")
+		SetDescription("OpenAPI specification toolkit - validate, convert, diff, fix, join, overlay, generate from, and check HTTP messages against specs")
 
 	h.registerOperations(srv)
 
@@ -273,6 +275,10 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request) {
 		templateName = "overlay.html"
 	case "/explore":
 		templateName = "explore.html"
+	case "/generate":
+		templateName = "generate.html"
+	case "/httpvalidate":
+		templateName = "httpvalidate.html"
 	default:
 		templateName = notFoundPage
 		status = http.StatusNotFound

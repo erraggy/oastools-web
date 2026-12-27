@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-oastools-web is a public web application demonstrating the oastools Go toolkit. Users can validate, convert, diff, fix, and join OpenAPI specifications directly in the browser. The application itself is built using oastools' `builder.ServerBuilder`, serving as both a demonstration and dogfooding exercise.
+oastools-web is a public web application demonstrating the oastools Go toolkit. Users can validate, convert, diff, fix, join, overlay, and explore OpenAPI specifications, generate Go code from them, and check HTTP messages against them, directly in the browser. The application itself is built using oastools' `builder.ServerBuilder`, serving as both a demonstration and dogfooding exercise.
 
 The main `oastools` library repo is located at `~/code/oastools` (sibling directory).
 

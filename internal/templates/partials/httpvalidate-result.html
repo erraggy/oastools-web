@@ -1,0 +1,74 @@
+{{define "httpvalidate-result.html"}}
+<div class="result">
+    <div class="result-header">
+        <h2>HTTP Validation Result</h2>
+        {{if .Request.Valid}}
+        <span class="badge badge-success">Request valid</span>
+        {{else}}
+        <span class="badge badge-error">Request invalid</span>
+        {{end}}
+        {{if .Response}}
+        {{if .Response.Valid}}
+        <span class="badge badge-success">Response valid</span>
+        {{else}}
+        <span class="badge badge-error">Response invalid</span>
+        {{end}}
+        {{end}}
+    </div>
+
+    <p class="version-info">OpenAPI Version: <strong>{{.Version}}</strong></p>
+
+    <div class="issues-section">
+        <h3>Request: {{len .Request.Errors}} error{{if ne (len .Request.Errors) 1}}s{{end}}</h3>
+        <p class="issue-message">
+            <strong>{{.Request.Method}}</strong>
+            {{if .Request.MatchedPath}}matched the path <code>{{.Request.MatchedPath}}</code>{{else}}matched no path in the document{{end}}
+        </p>
+        {{template "http-issues" .Request}}
+        {{if .Request.Valid}}<p class="success-message">The request matches the document.</p>{{end}}
+        {{if .Request.Params}}
+        <table class="param-table">
+            <thead><tr><th>In</th><th>Parameter</th><th>Value read</th></tr></thead>
+            <tbody>
+                {{range .Request.Params}}
+                <tr><td>{{.In}}</td><td><code>{{.Name}}</code></td><td><code>{{.Value}}</code></td></tr>
+                {{end}}
+            </tbody>
+        </table>
+        {{end}}
+    </div>
+
+    <div class="issues-section">
+        {{if .Response}}
+        <h3>Response: {{len .Response.Errors}} error{{if ne (len .Response.Errors) 1}}s{{end}}</h3>
+        <p class="issue-message">
+            Status <strong>{{.Response.StatusCode}}</strong>{{if .Response.ContentType}}, content type <code>{{.Response.ContentType}}</code>{{end}}
+        </p>
+        {{template "http-issues" .Response}}
+        {{if .Response.Valid}}<p class="success-message">The response matches the document.</p>{{end}}
+        {{else}}
+        <h3>Response</h3>
+        <p class="issue-message">No response was checked. Give a response status to check one.</p>
+        {{end}}
+    </div>
+</div>
+{{end}}
+
+{{define "http-issues"}}
+{{if or .Errors .Warnings}}
+<ul class="issue-list">
+    {{range .Errors}}
+    <li class="issue-item issue-error">
+        <code class="issue-path">{{.Path}}</code>
+        <p class="issue-message">{{.Message}}</p>
+    </li>
+    {{end}}
+    {{range .Warnings}}
+    <li class="issue-item issue-warning">
+        <code class="issue-path">{{.Path}}</code>
+        <p class="issue-message">{{.Message}}</p>
+    </li>
+    {{end}}
+</ul>
+{{end}}
+{{end}}

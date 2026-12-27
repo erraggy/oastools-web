@@ -43,6 +43,20 @@ func TestEmbedLineRangesCoverTheirBlock(t *testing.T) {
 			mustContain: []string{"joiner.DefaultConfig()", "config.DeduplicationMode", "joiner.WithParsed(parseResults...)", "joiner.JoinWithOptions("},
 		},
 		{
+			name:        "generate page embeds the generator call",
+			template:    "../templates/generate.html",
+			source:      "generate.go",
+			startMarker: "// Generate from the parsed document. Types are always written, since the",
+			mustContain: []string{"generator.GenerateWithOptions(", "generator.WithParsed(*parseResult)", "generator.WithServer("},
+		},
+		{
+			name:        "HTTP validation page embeds the parse and the validator calls",
+			template:    "../templates/httpvalidate.html",
+			source:      "httpvalidate.go",
+			startMarker: "// Parse with references resolved: the validator checks a body against the",
+			mustContain: []string{"parser.WithResolveRefs(true)", "httpvalidator.New(parseResult)", "v.ValidateRequest(sent)", "v.ValidateResponseData("},
+		},
+		{
 			name:        "explore page embeds the parse and walker collection",
 			template:    "../templates/explore.html",
 			source:      "explore.go",

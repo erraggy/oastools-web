@@ -209,3 +209,56 @@ async function loadJoinExample(select) {
         select.value = '';
     }
 }
+
+// Copy or download one generated file (generate result). The buttons carry
+// data-file-action; the code is the <code> element of the same file block.
+document.addEventListener('click', function(event) {
+    const button = event.target.closest('[data-file-action]');
+    if (!button) return;
+    const block = button.closest('.generated-file');
+    const code = block ? block.querySelector('pre code') : null;
+    if (!code) return;
+    if (button.dataset.fileAction === 'copy') {
+        copyToClipboard(code.textContent, button);
+    } else {
+        downloadAsFile(code.textContent, button.dataset.fileName || 'generated.go', 'text/plain');
+    }
+});
+
+// Example requests for the HTTP validation page. Each one is written for the
+// Petstore (Clean) example, which is loaded with it.
+const httpExamples = {
+    'valid': {method: 'GET', target: '/pets?limit=10'},
+    'bad-query': {method: 'GET', target: '/pets?limit=ten'},
+    'bad-body': {
+        method: 'POST', target: '/pets',
+        headers: 'Content-Type: application/json',
+        body: '{\n  "name": 5\n}',
+    },
+    'bad-response': {
+        method: 'GET', target: '/pets/7',
+        status: '200',
+        responseHeaders: 'Content-Type: application/json',
+        responseBody: '{\n  "id": "seven"\n}',
+    },
+};
+
+document.addEventListener('change', async function(event) {
+    const select = event.target;
+    if (select.id !== 'http-example' || !select.value) return;
+    const example = httpExamples[select.value];
+    const form = select.closest('form');
+    if (!example || !form) return;
+
+    ['method', 'target', 'headers', 'body', 'status', 'responseHeaders', 'responseBody'].forEach(function(name) {
+        form.elements[name].value = example[name] || '';
+    });
+    select.value = '';
+
+    // Load the document the example is written for.
+    const picker = form.querySelector('.input-section .example-picker select');
+    if (picker) {
+        picker.value = 'petstore-3.0';
+        await loadExample(picker);
+    }
+});

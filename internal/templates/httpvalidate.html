@@ -1,0 +1,140 @@
+{{template "base" .}}
+
+{{define "title"}}HTTP Validate - oastools{{end}}
+
+{{define "content"}}
+<section class="operation-page">
+    <h1>Validate an HTTP Request</h1>
+    <p>Check an HTTP request, and its response if you give one, against what your OpenAPI specification declares.</p>
+
+    <form hx-post="/api/httpvalidate"
+          hx-target="#result"
+          hx-indicator="#spinner"
+          hx-swap="innerHTML"
+          enctype="multipart/form-data">
+
+        <div class="input-section" data-field="spec">
+            <label>Specification</label>
+            <div class="example-picker">
+                <select onchange="loadExample(this)">
+                    <option value="">Load Example...</option>
+                    <option value="petstore-3.0">Petstore (Clean)</option>
+                    <option value="petstore-full">Petstore (Full Featured)</option>
+                    <option value="petstore-2.0">Petstore 2.0</option>
+                </select>
+            </div>
+            <div class="input-tabs">
+                <button type="button" class="input-tab active" data-mode="file" onclick="switchInputMode(this.closest('.input-section'), 'file')">Upload File</button>
+                <button type="button" class="input-tab" data-mode="paste" onclick="switchInputMode(this.closest('.input-section'), 'paste')">Paste Content</button>
+                <button type="button" class="input-tab" data-mode="url" onclick="switchInputMode(this.closest('.input-section'), 'url')">Fetch URL</button>
+            </div>
+            <div class="input-content" data-mode="file">
+                <input type="file" id="spec" name="spec" accept=".json,.yaml,.yml" data-required="true" required>
+                <small>Accepts JSON or YAML files up to 2MB</small>
+            </div>
+            <div class="input-content hidden" data-mode="paste">
+                <textarea name="spec_content" rows="12" placeholder="Paste your OpenAPI specification here (JSON or YAML)..." disabled></textarea>
+                <small>Paste JSON or YAML content directly</small>
+            </div>
+            <div class="input-content hidden" data-mode="url">
+                <input type="url" name="spec_url" placeholder="https://example.com/openapi.yaml" disabled>
+                <small>Fetch specification from a public URL</small>
+            </div>
+            <input type="hidden" name="input_mode" value="file">
+        </div>
+
+        <fieldset class="http-message">
+            <legend>Request</legend>
+            <div class="example-picker">
+                <select id="http-example" aria-label="Load an example request for the Petstore (Clean) example">
+                    <option value="">Load Example Request (Petstore)...</option>
+                    <option value="valid">List pets (valid)</option>
+                    <option value="bad-query">List pets with a limit that is no number</option>
+                    <option value="bad-body">Create a pet with a wrong body</option>
+                    <option value="bad-response">Get a pet, with a response that breaks the schema</option>
+                </select>
+            </div>
+            <div class="form-row http-line">
+                <div class="form-group">
+                    <label for="method">Method</label>
+                    <select id="method" name="method">
+                        <option>GET</option>
+                        <option>POST</option>
+                        <option>PUT</option>
+                        <option>PATCH</option>
+                        <option>DELETE</option>
+                        <option>HEAD</option>
+                        <option>OPTIONS</option>
+                        <option>TRACE</option>
+                        <option>QUERY</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="target">Path and query</label>
+                    <input type="text" id="target" name="target" placeholder="/pets?limit=10" required autocapitalize="none" spellcheck="false">
+                    <small>Written as under the document's <code>paths</code>, without the server URL's own path</small>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="headers">Headers (optional)</label>
+                <textarea id="headers" name="headers" rows="3" placeholder="Content-Type: application/json" spellcheck="false"></textarea>
+                <small>One <code>Name: value</code> to a line</small>
+            </div>
+            <div class="form-group">
+                <label for="body">Body (optional)</label>
+                <textarea id="body" name="body" rows="5" placeholder='{"name": "Rex"}' spellcheck="false"></textarea>
+            </div>
+        </fieldset>
+
+        <fieldset class="http-message">
+            <legend>Response (optional)</legend>
+            <div class="form-group">
+                <label for="status">Status</label>
+                <input type="number" id="status" name="status" min="100" max="599" placeholder="200">
+                <small>The response is checked only when a status is given</small>
+            </div>
+            <div class="form-group">
+                <label for="responseHeaders">Headers</label>
+                <textarea id="responseHeaders" name="responseHeaders" rows="2" placeholder="Content-Type: application/json" spellcheck="false"></textarea>
+            </div>
+            <div class="form-group">
+                <label for="responseBody">Body</label>
+                <textarea id="responseBody" name="responseBody" rows="5" placeholder='{"id": 7, "name": "Rex"}' spellcheck="false"></textarea>
+            </div>
+        </fieldset>
+
+        <details class="advanced-options">
+            <summary>Advanced Options</summary>
+            <div class="advanced-content">
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" name="strict">
+                        Strict mode (refuse query parameters, headers, cookies and response statuses the document does not declare)
+                    </label>
+                </div>
+            </div>
+        </details>
+
+        <button type="submit" class="btn">
+            Validate Request
+            <span id="spinner" class="spinner htmx-indicator"></span>
+        </button>
+    </form>
+
+    <div id="result"></div>
+
+    <details class="usage-docs">
+        <summary>How it's done</summary>
+        <div class="docs-content">
+            {{/* Line range covers the parse and the validator calls. Update when httpvalidate.go changes. */}}
+            {{with emgithubURL "internal/api/httpvalidate.go" 106 159}}
+            <script src="{{.}}"></script>
+            {{end}}
+            <p class="docs-links">
+                <a href="https://erraggy.github.io/oastools/packages/httpvalidator/" target="_blank" rel="noopener">Full documentation</a>
+                · <a href="https://pkg.go.dev/github.com/erraggy/oastools/httpvalidator" target="_blank" rel="noopener">pkg.go.dev</a>
+            </p>
+        </div>
+    </details>
+</section>
+{{end}}
