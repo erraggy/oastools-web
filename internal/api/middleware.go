@@ -126,14 +126,20 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// realIP extracts the client IP, respecting X-Forwarded-For from Cloud Run.
+// realIP returns the address a request is limited and logged by. Cloud Run
+// appends the address it received the request from to X-Forwarded-For, after
+// anything the visitor sent, so only the last entry is one a visitor cannot
+// choose. This holds while nothing but Cloud Run forwards to the service: a
+// load balancer in front would add an entry of its own after the visitor's.
 func realIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// X-Forwarded-For can contain multiple IPs; first is the client
-		if idx := strings.Index(xff, ","); idx != -1 {
-			return strings.TrimSpace(xff[:idx])
+	if lines := r.Header.Values("X-Forwarded-For"); len(lines) > 0 {
+		last := lines[len(lines)-1]
+		if idx := strings.LastIndex(last, ","); idx != -1 {
+			last = last[idx+1:]
 		}
-		return strings.TrimSpace(xff)
+		if ip := strings.TrimSpace(last); ip != "" {
+			return ip
+		}
 	}
 	// Strip port from RemoteAddr
 	if idx := strings.LastIndex(r.RemoteAddr, ":"); idx != -1 {

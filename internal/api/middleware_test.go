@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -219,10 +221,16 @@ func TestRealIP(t *testing.T) {
 			want:       "203.0.113.1",
 		},
 		{
-			name:       "X-Forwarded-For multiple IPs takes first",
+			name:       "X-Forwarded-For multiple IPs takes the last, which the platform added",
 			xff:        "203.0.113.1, 198.51.100.1, 192.0.2.1",
 			remoteAddr: "10.0.0.1:12345",
-			want:       "203.0.113.1",
+			want:       "192.0.2.1",
+		},
+		{
+			name:       "X-Forwarded-For ending in an empty entry uses RemoteAddr",
+			xff:        "203.0.113.1, ",
+			remoteAddr: "10.0.0.1:12345",
+			want:       "10.0.0.1",
 		},
 		{
 			name:       "X-Forwarded-For with leading/trailing spaces",
@@ -798,5 +806,41 @@ func TestLogging_CapturesStatus(t *testing.T) {
 				t.Errorf("got status %d, want %d", rec.Code, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestRealIPReadsTheLastForwardedForLine(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.1:12345"
+	req.Header.Add("X-Forwarded-For", "203.0.113.1")
+	req.Header.Add("X-Forwarded-For", "198.51.100.1, 192.0.2.1")
+
+	if got := realIP(req); got != "192.0.2.1" {
+		t.Errorf("realIP() = %q, want %q", got, "192.0.2.1")
+	}
+}
+
+// A visitor chooses every X-Forwarded-For entry but the last, which Cloud Run
+// adds, so changing the first entry on each request must not start a new limit.
+func TestRateLimiterIgnoresForwardedForEntriesTheVisitorSent(t *testing.T) {
+	rl := NewRateLimiter(60, 2)
+	defer rl.Stop()
+	handler := rl.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	codes := make([]int, 0, 4)
+	for i := range 4 {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d, 192.0.2.1", i))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		codes = append(codes, rec.Code)
+	}
+
+	want := []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests, http.StatusTooManyRequests}
+	if !slices.Equal(codes, want) {
+		t.Errorf("status codes = %v, want %v", codes, want)
 	}
 }
