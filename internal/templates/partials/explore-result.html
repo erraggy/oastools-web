@@ -305,11 +305,12 @@
                 <tr>
                     <td><code>{{$name}}</code></td>
                     <td>
-                        {{if $prop.Ref}}<a href="#schema-{{schemaName $prop.Ref}}">{{schemaName $prop.Ref}}</a>
-                        {{else}}{{formatType $prop.Type}}{{if $prop.Format}} ({{$prop.Format}}){{end}}{{end}}
+                        {{/* A property written with no value is a nil entry: its name is all there is to show. */}}
+                        {{with $prop}}{{if .Ref}}<a href="#schema-{{schemaName .Ref}}">{{schemaName .Ref}}</a>
+                        {{else}}{{formatType .Type}}{{if .Format}} ({{.Format}}){{end}}{{end}}{{end}}
                     </td>
                     <td>{{if contains $required $name}}Yes{{else}}No{{end}}</td>
-                    <td>{{$prop.Description}}</td>
+                    <td>{{with $prop}}{{.Description}}{{end}}</td>
                 </tr>
                 {{end}}
             </tbody>
@@ -395,7 +396,8 @@
                 <tr><th>Name</th><th>In</th><th>Required</th><th>Type</th><th>Description</th></tr>
             </thead>
             <tbody>
-                {{range .Operation.Parameters}}
+                {{/* A list entry written with no value is a nil entry and has nothing to show. */}}
+                {{range .Operation.Parameters}}{{if .}}
                 <tr>
                     <td><code>{{.Name}}</code></td>
                     <td>{{.In}}</td>
@@ -403,7 +405,7 @@
                     <td>{{if .Schema}}{{.Schema.Type}}{{else}}{{.Type}}{{end}}</td>
                     <td>{{.Description}}</td>
                 </tr>
-                {{end}}
+                {{end}}{{end}}
             </tbody>
         </table>
     </div>

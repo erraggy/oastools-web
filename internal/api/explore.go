@@ -728,10 +728,11 @@ func formatTypeString(t any) string {
 	return ""
 }
 
-// findSchemaUsages finds the operations that reference the given schema from
-// a request body or a response, each place once: operations in document order,
-// the request body first, then the responses by status code, then the default
-// response.
+// findSchemaUsages finds the operations whose request body or response is a
+// $ref to the given schema, each place once. A reference from deeper inside
+// (an array's items, a shared response) is not followed. Operations come in
+// document order, and within one the request body, then the responses by
+// status code, then the default response.
 func findSchemaUsages(analysis *ExploreAnalysis, schemaName string) []SchemaUsage {
 	var usages []SchemaUsage
 	refSuffix := "/" + schemaName

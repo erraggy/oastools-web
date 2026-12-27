@@ -377,3 +377,94 @@ func TestOperationDetailShowsAMediaTypeWrittenWithNoValue(t *testing.T) {
 		}
 	}
 }
+
+const blankEntriesSpec = `openapi: 3.0.3
+info:
+  title: Blank
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      parameters:
+        -
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: ok
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        unwritten:
+        name:
+          type: string
+`
+
+// cacheAnalysis stores the analysis of spec for the detail handlers to read.
+func cacheAnalysis(t *testing.T, hash, spec string) {
+	t.Helper()
+	parseResult, err := parser.ParseWithOptions(parser.WithBytes([]byte(spec)))
+	if err != nil {
+		t.Fatalf("failed to parse test spec: %v", err)
+	}
+	operations, err := walker.CollectOperations(parseResult)
+	if err != nil {
+		t.Fatalf("failed to collect operations: %v", err)
+	}
+	schemas, err := walker.CollectSchemas(parseResult)
+	if err != nil {
+		t.Fatalf("failed to collect schemas: %v", err)
+	}
+	exploreCache.Set(hash, &ExploreAnalysis{Hash: hash, ParseResult: parseResult, Operations: operations, Schemas: schemas})
+	t.Cleanup(func() { exploreCache.Delete(hash) })
+}
+
+// A list entry or a property written with no value is a nil entry, and a
+// detail has to render the entries beside it.
+func TestDetailsShowWhatStandsBesideABlankEntry(t *testing.T) {
+	h := newTestHandler(t)
+	const hash = "blank-entries"
+	cacheAnalysis(t, hash, blankEntriesSpec)
+
+	tests := []struct {
+		name   string
+		handle func(context.Context, *builder.Request) builder.Response
+		query  string
+		want   []string
+	}{
+		{
+			name:   "a blank parameter",
+			handle: h.handleExploreOperationDetail,
+			query:  "path=/pets&method=get",
+			want:   []string{"<code>limit</code>"},
+		},
+		{
+			name:   "a blank property",
+			handle: h.handleExploreSchemaDetail,
+			query:  "name=Pet",
+			want:   []string{"<code>unwritten</code>", "<code>name</code>"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/explore/detail?h="+hash+"&"+tt.query, nil)
+			rec := httptest.NewRecorder()
+			if err := tt.handle(context.Background(), &builder.Request{HTTPRequest: req}).WriteTo(rec); err != nil {
+				t.Fatalf("WriteTo failed: %v", err)
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(rec.Body.String(), want) {
+					t.Errorf("detail does not hold %q", want)
+				}
+			}
+		})
+	}
+}
