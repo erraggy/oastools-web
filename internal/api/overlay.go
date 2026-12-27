@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -31,6 +32,36 @@ type OverlayChange struct {
 
 // maxOverlaySize is the maximum size for overlay files (500KB).
 const maxOverlaySize = 500 * 1024
+
+// readOptionalOverlay reads the overlay uploaded in the given file field. It
+// returns nil when the field is absent or the file is empty; label names the
+// overlay in an error ("pre-join", "post-conversion").
+func (h *Handler) readOptionalOverlay(r *http.Request, field, label string) (*overlay.Overlay, builder.Response) {
+	file, _, err := r.FormFile(field)
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = file.Close() }()
+
+	content, err := io.ReadAll(io.LimitReader(file, maxOverlaySize+1))
+	if err != nil {
+		return nil, h.renderError(r, http.StatusBadRequest, "READ_FAILED",
+			fmt.Sprintf("failed to read %s overlay: %v", label, err))
+	}
+	if len(content) > maxOverlaySize {
+		return nil, h.renderError(r, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE",
+			fmt.Sprintf("%s overlay exceeds maximum size of %d bytes", label, maxOverlaySize))
+	}
+	if len(content) == 0 {
+		return nil, nil
+	}
+	parsed, err := overlay.ParseOverlay(content)
+	if err != nil {
+		return nil, h.renderError(r, http.StatusBadRequest, "INVALID_OVERLAY",
+			fmt.Sprintf("failed to parse %s overlay: %v", label, err))
+	}
+	return parsed, nil
+}
 
 func (h *Handler) handleOverlay(_ context.Context, req *builder.Request) builder.Response {
 	r := req.HTTPRequest
@@ -98,6 +129,8 @@ func (h *Handler) handleOverlay(_ context.Context, req *builder.Request) builder
 			"failed to serialize overlay result")
 	}
 
+	output = inDocumentOrder(output, format)
+
 	// Build response
 	result := h.buildOverlayResponse(parseResult, applyResult, output, format)
 
@@ -107,6 +140,27 @@ func (h *Handler) handleOverlay(_ context.Context, req *builder.Request) builder
 	}
 
 	return builder.JSON(http.StatusOK, result)
+}
+
+// inDocumentOrder rewrites a serialized overlay result with its fields in the
+// order the other tools write them (openapi, info, paths, components). The
+// overlay package returns a generic map, which is written with its keys
+// sorted, so the result began with `components`. The text is read back as a
+// document and written again; if it cannot be read as one without losing a
+// value, which an overlay is free to cause, it is returned as it came.
+func inDocumentOrder(serialized, format string) string {
+	parsed, err := parser.ParseWithOptions(
+		parser.WithBytes([]byte(serialized)),
+		parser.WithValidateStructure(false),
+	)
+	if err != nil || parsed.Document == nil || parsed.InvalidTypeError() != nil {
+		return serialized
+	}
+	ordered, err := serializeDocument(parsed.Document, format)
+	if err != nil {
+		return serialized
+	}
+	return ordered
 }
 
 func (h *Handler) buildOverlayResponse(parseResult *parser.ParseResult, applyResult *overlay.ApplyResult, output, format string) OverlayResponse {

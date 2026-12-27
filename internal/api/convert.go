@@ -3,14 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/erraggy/oastools/builder"
 	"github.com/erraggy/oastools/converter"
-	"github.com/erraggy/oastools/overlay"
 	"github.com/erraggy/oastools/parser"
 )
 
@@ -57,36 +55,13 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 	includeInfo := r.FormValue("includeInfo") != "off"
 
 	// Read optional overlay files
-	var preOverlay, postOverlay *overlay.Overlay
-	if preFile, _, err := r.FormFile("preOverlay"); err == nil {
-		defer func() { _ = preFile.Close() }()
-		preContent, readErr := io.ReadAll(preFile)
-		if readErr != nil {
-			return h.renderError(r, http.StatusBadRequest, "READ_FAILED",
-				fmt.Sprintf("failed to read pre-conversion overlay: %v", readErr))
-		}
-		if len(preContent) > 0 {
-			preOverlay, err = overlay.ParseOverlay(preContent)
-			if err != nil {
-				return h.renderError(r, http.StatusBadRequest, "INVALID_PRE_OVERLAY",
-					fmt.Sprintf("failed to parse pre-conversion overlay: %v", err))
-			}
-		}
+	preOverlay, errResp := h.readOptionalOverlay(r, "preOverlay", "pre-conversion")
+	if errResp != nil {
+		return errResp
 	}
-	if postFile, _, err := r.FormFile("postOverlay"); err == nil {
-		defer func() { _ = postFile.Close() }()
-		postContent, readErr := io.ReadAll(postFile)
-		if readErr != nil {
-			return h.renderError(r, http.StatusBadRequest, "READ_FAILED",
-				fmt.Sprintf("failed to read post-conversion overlay: %v", readErr))
-		}
-		if len(postContent) > 0 {
-			postOverlay, err = overlay.ParseOverlay(postContent)
-			if err != nil {
-				return h.renderError(r, http.StatusBadRequest, "INVALID_POST_OVERLAY",
-					fmt.Sprintf("failed to parse post-conversion overlay: %v", err))
-			}
-		}
+	postOverlay, errResp := h.readOptionalOverlay(r, "postOverlay", "post-conversion")
+	if errResp != nil {
+		return errResp
 	}
 
 	// Parse using oastools
@@ -122,8 +97,13 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 	convertResult, err := converter.ConvertWithOptions(opts...)
 	h.instruments.recordPackageDuration(r.Context(), "converter", convertStart)
 	if err != nil {
-		return h.renderError(r, http.StatusUnprocessableEntity, "CONVERSION_FAILED",
-			fmt.Sprintf("conversion failed: %v", err))
+		// A strict refusal comes with the result, whose issues say why.
+		var details []ErrorDetail
+		if convertResult != nil {
+			details = refusalDetails(convertResult.Issues)
+		}
+		return h.renderErrorDetails(r, http.StatusUnprocessableEntity, "CONVERSION_FAILED",
+			fmt.Sprintf("conversion failed: %v", err), details)
 	}
 
 	// Serialize result in preferred format
@@ -174,6 +154,22 @@ func validateTargetVersion(version string) error {
 	default:
 		return fmt.Errorf("unsupported version: %s (valid: 2.0, 3.0, 3.1, 3.2)", version)
 	}
+}
+
+// refusalDetails lists the issues that make strict mode refuse a conversion:
+// every one but the informational notes, which refuse nothing.
+func refusalDetails(issues []converter.ConversionIssue) []ErrorDetail {
+	var details []ErrorDetail
+	for _, issue := range issues {
+		if issue.Severity == converter.SeverityInfo {
+			continue
+		}
+		details = append(details, ErrorDetail{
+			Code:    issue.Severity.String(),
+			Message: issue.Path + ": " + issue.Message,
+		})
+	}
+	return details
 }
 
 // fullTargetVersion gives a version chosen by its minor number the patch number

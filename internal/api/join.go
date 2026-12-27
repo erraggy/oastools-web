@@ -1,11 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -162,10 +165,29 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	}
 	config.DeduplicationReport = r.FormValue("dedupReport") == "on"
 
+	// Read the optional overlays
+	preOverlay, errResp := h.readOptionalOverlay(r, "preOverlay", "pre-join")
+	if errResp != nil {
+		return errResp
+	}
+	postOverlay, errResp := h.readOptionalOverlay(r, "postOverlay", "post-join")
+	if errResp != nil {
+		return errResp
+	}
+
 	// Join using parse-once pattern
-	j := joiner.New(config)
+	opts := []joiner.Option{
+		joiner.WithParsed(parseResults...),
+		joiner.WithConfig(config),
+	}
+	if preOverlay != nil {
+		opts = append(opts, joiner.WithPreJoinOverlay(preOverlay))
+	}
+	if postOverlay != nil {
+		opts = append(opts, joiner.WithPostJoinOverlay(postOverlay))
+	}
 	joinStart := time.Now()
-	joinResult, err := j.JoinParsed(parseResults)
+	joinResult, err := joiner.JoinWithOptions(opts...)
 	h.instruments.recordPackageDuration(r.Context(), "joiner", joinStart)
 	if err != nil {
 		slog.Warn("join operation failed", "error", err.Error())
@@ -186,6 +208,11 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 
 	// Build response
 	result := h.buildJoinResponse(parseResults, joinResult, output, firstFormat)
+	// A pre-join overlay can add or remove a component before the join, so the
+	// names read from the uploaded documents would not be the ones that met.
+	if preOverlay == nil {
+		result.Warnings = append(result.Warnings, keptFirstComponents(parseResults)...)
+	}
 
 	// Content negotiation
 	if wantsHTML(r) {
@@ -193,6 +220,59 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	}
 
 	return builder.JSON(http.StatusOK, result)
+}
+
+// keptFirstComponents names each component, other than a schema, that more
+// than one document declares. The joiner keeps the first of them and counts a
+// collision, but reports nothing (oastools #797), so the second document's
+// references silently land on the first one's definition. It is only called
+// for a join that succeeded, where the strategy for these components was to
+// keep the first.
+func keptFirstComponents(docs []parser.ParseResult) []string {
+	type key struct{ section, name string }
+	declaredIn := make(map[key][]string)
+	var order []key
+	record := func(section string, entries any, source string) {
+		m, ok := entries.(map[string]any)
+		if !ok {
+			return
+		}
+		for _, name := range slices.Sorted(maps.Keys(m)) {
+			k := key{section, name}
+			if _, seen := declaredIn[k]; !seen {
+				order = append(order, k)
+			}
+			declaredIn[k] = append(declaredIn[k], source)
+		}
+	}
+	for _, doc := range docs {
+		if components, ok := doc.Data["components"].(map[string]any); ok {
+			for _, kind := range slices.Sorted(maps.Keys(components)) {
+				if kind != "schemas" && !strings.HasPrefix(kind, "x-") {
+					record("components."+kind, components[kind], doc.SourcePath)
+				}
+			}
+		}
+		if _, isOAS2 := doc.Data["swagger"]; isOAS2 {
+			for _, kind := range []string{"parameters", "responses", "securityDefinitions"} {
+				record(kind, doc.Data[kind], doc.SourcePath)
+			}
+		}
+	}
+	slices.SortFunc(order, func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.section, b.section), cmp.Compare(a.name, b.name))
+	})
+	var warnings []string
+	for _, k := range order {
+		sources := declaredIn[k]
+		if len(sources) < 2 {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"%s '%s' is declared in %s: the one from %s was kept, and references from the other documents now point at it",
+			k.section, k.name, strings.Join(sources, ", "), sources[0]))
+	}
+	return warnings
 }
 
 func parseCollisionStrategy(s string) joiner.CollisionStrategy {
