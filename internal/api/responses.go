@@ -62,12 +62,13 @@ type errorTemplateData struct {
 // For HTMX requests, renders the error template; otherwise returns JSON.
 // All errors are logged server-side for monitoring and debugging.
 func (h *Handler) renderError(r *http.Request, status int, code, message string) builder.Response {
-	return h.renderErrorDetails(r, status, code, message, nil)
+	return h.renderErrorDetails(r, status, code, message, nil, 0)
 }
 
 // renderErrorDetails is renderError with the reasons behind the message, one
-// per line on the page and as error.details in JSON.
-func (h *Handler) renderErrorDetails(r *http.Request, status int, code, message string, details []ErrorDetail) builder.Response {
+// per line on the page and as error.details in JSON. omitted is how many more
+// reasons there are than details lists.
+func (h *Handler) renderErrorDetails(r *http.Request, status int, code, message string, details []ErrorDetail, omitted int) builder.Response {
 	// Log all errors server-side for monitoring and debugging
 	attrs := []any{
 		"status", status,
@@ -84,9 +85,12 @@ func (h *Handler) renderErrorDetails(r *http.Request, status int, code, message 
 
 	if wantsHTML(r) {
 		var buf bytes.Buffer
-		lines := make([]string, 0, len(details))
+		lines := make([]string, 0, len(details)+1)
 		for _, d := range details {
 			lines = append(lines, d.Message)
+		}
+		if omitted > 0 {
+			lines = append(lines, notListed(omitted))
 		}
 		if err := h.partials.ExecuteTemplate(&buf, "error", errorTemplateData{
 			Message: message,
@@ -99,9 +103,10 @@ func (h *Handler) renderErrorDetails(r *http.Request, status int, code, message 
 	}
 	return builder.JSON(status, ErrorResponse{
 		Error: ErrorDetail{
-			Code:    code,
-			Message: message,
-			Details: details,
+			Code:           code,
+			Message:        message,
+			Details:        details,
+			OmittedDetails: omitted,
 		},
 	})
 }

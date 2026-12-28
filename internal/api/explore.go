@@ -139,20 +139,20 @@ func (h *Handler) handleExploreUpload(_ context.Context, req *builder.Request) b
 
 	// Collect operations using walker
 	walkOpsStart := time.Now()
-	operations, err := walker.CollectOperations(parseResult)
+	operations, err := walker.CollectOperations(parseResult, walker.WithMaxPathBytes(maxPathBytes))
 	h.instruments.recordPackageDuration(r.Context(), "walker", walkOpsStart)
 	if err != nil {
 		return h.renderError(r, http.StatusBadRequest, "WALK_FAILED",
-			fmt.Sprintf("failed to collect operations: %v", err))
+			refusalMessage("failed to collect operations", err, "walk"))
 	}
 
 	// Collect schemas using walker
 	walkSchemasStart := time.Now()
-	schemas, err := walker.CollectSchemas(parseResult)
+	schemas, err := walker.CollectSchemas(parseResult, walker.WithMaxPathBytes(maxPathBytes))
 	h.instruments.recordPackageDuration(r.Context(), "walker", walkSchemasStart)
 	if err != nil {
 		return h.renderError(r, http.StatusBadRequest, "WALK_FAILED",
-			fmt.Sprintf("failed to collect schemas: %v", err))
+			refusalMessage("failed to collect schemas", err, "walk"))
 	}
 
 	// Extract security schemes from parseResult

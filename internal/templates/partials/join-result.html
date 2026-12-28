@@ -33,14 +33,14 @@
 
     {{if .Warnings}}
     <div class="issues-section">
-        <h3>Warnings ({{len .Warnings}})</h3>
+        <h3>Warnings ({{.TotalWarnings}})</h3>
         <ul class="issue-list">
             {{range .Warnings}}
             <li class="issue-item issue-warning">
                 <p class="issue-message">{{.}}</p>
             </li>
             {{end}}
-        </ul>
+        </ul>{{template "not-listed" .OmittedWarnings}}
     </div>
     {{else}}
     <p class="success-message">No issues occurred during the merge.</p>

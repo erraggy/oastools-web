@@ -16,13 +16,19 @@ import (
 type FixResponse struct {
 	Version string     `json:"version"`
 	Fixes   []FixEntry `json:"fixes"`
+	// OmittedFixes counts the fixes made and not listed.
+	OmittedFixes int `json:"omittedFixes,omitempty"`
 	// SubmittedIssues are the problems the parser reported about the document
 	// that was submitted. They describe the input, so the fixes above may well
 	// have resolved some of them; RemainingIssues is what actually survived.
 	SubmittedIssues []string `json:"submittedIssues,omitempty"`
+	// OmittedSubmittedIssues counts those found and not listed.
+	OmittedSubmittedIssues int `json:"omittedSubmittedIssues,omitempty"`
 	// RemainingIssues are the problems the fixed output still reports. This is
 	// the authoritative "what is still wrong" list.
 	RemainingIssues []string `json:"remainingIssues,omitempty"`
+	// OmittedRemainingIssues counts those found and not listed.
+	OmittedRemainingIssues int `json:"omittedRemainingIssues,omitempty"`
 	// NetIssueReduction is how many fewer problems the output reports than the
 	// submitted document did. It is a net figure, not a count of issues
 	// resolved: fixing one problem while introducing another nets to zero.
@@ -43,6 +49,15 @@ type FixResponse struct {
 	Format         string `json:"format"`
 }
 
+// TotalFixes is how many fixes were made, listed or not.
+func (r FixResponse) TotalFixes() int { return len(r.Fixes) + r.OmittedFixes }
+
+// TotalSubmitted is how many problems the submitted document has, listed or not.
+func (r FixResponse) TotalSubmitted() int { return len(r.SubmittedIssues) + r.OmittedSubmittedIssues }
+
+// TotalRemaining is how many problems the output has, listed or not.
+func (r FixResponse) TotalRemaining() int { return len(r.RemainingIssues) + r.OmittedRemainingIssues }
+
 // parseVerdict summarizes the parse errors of the submitted document against
 // those of the fixed output.
 //
@@ -55,8 +70,12 @@ type FixResponse struct {
 type parseVerdict struct {
 	submitted []string
 	remaining []string
-	// netReduction is len(submitted)-len(remaining), floored at zero. It is a
-	// net figure: one issue resolved alongside one introduced nets to zero.
+	// submittedOmitted and remainingOmitted count the issues not listed.
+	submittedOmitted int
+	remainingOmitted int
+	// netReduction is how many fewer issues the output has than the submitted
+	// document, listed or not, floored at zero. It is a net figure: one issue
+	// resolved alongside one introduced nets to zero.
 	netReduction int
 	known        bool
 	dryRun       bool
@@ -106,6 +125,8 @@ func (h *Handler) handleFix(_ context.Context, req *builder.Request) builder.Res
 	inferTypes := r.FormValue("inferTypes") == "on"
 	f.DryRun = dryRun
 	f.InferTypes = inferTypes
+	f.MaxFixes = maxListed
+	f.MaxFixBytes = maxListedBytes
 
 	// EnabledFixes controls which fix types to apply
 	// Setting to nil enables all fix types
@@ -203,16 +224,19 @@ func (h *Handler) buildFixResponse(parseResult *parser.ParseResult, fixResult *f
 	}
 
 	return FixResponse{
-		Version:           parseResult.Version,
-		Fixes:             fixes,
-		SubmittedIssues:   verdict.submitted,
-		RemainingIssues:   verdict.remaining,
-		NetIssueReduction: verdict.netReduction,
-		VerdictKnown:      verdict.known,
-		DryRun:            verdict.dryRun,
-		AllFixTypesRun:    allFixTypesRun,
-		Result:            output,
-		Format:            format,
+		Version:                parseResult.Version,
+		Fixes:                  fixes,
+		OmittedFixes:           fixResult.OmittedFixes,
+		SubmittedIssues:        verdict.submitted,
+		OmittedSubmittedIssues: verdict.submittedOmitted,
+		RemainingIssues:        verdict.remaining,
+		OmittedRemainingIssues: verdict.remainingOmitted,
+		NetIssueReduction:      verdict.netReduction,
+		VerdictKnown:           verdict.known,
+		DryRun:                 verdict.dryRun,
+		AllFixTypesRun:         allFixTypesRun,
+		Result:                 output,
+		Format:                 format,
 	}
 }
 
@@ -233,7 +257,8 @@ func (h *Handler) buildFixResponse(parseResult *parser.ParseResult, fixResult *f
 // and parseVerdict.dryRun tells the two cases apart so the page can say which
 // happened.
 func (h *Handler) classifyParseErrors(ctx context.Context, inputErrs []error, output string, dryRun bool) parseVerdict {
-	verdict := parseVerdict{submitted: messages(inputErrs), dryRun: dryRun}
+	submitted := parseErrorLines(inputErrs)
+	verdict := parseVerdict{submitted: submitted.lines, submittedOmitted: submitted.omitted, dryRun: dryRun}
 	if dryRun {
 		return verdict
 	}
@@ -243,40 +268,28 @@ func (h *Handler) classifyParseErrors(ctx context.Context, inputErrs []error, ou
 		return verdict
 	}
 
-	verdict.remaining = remaining
+	verdict.remaining = remaining.lines
+	verdict.remainingOmitted = remaining.omitted
 	verdict.known = true
 	// A net figure, floored at zero. Fixing can introduce an issue as well as
 	// clear one, so this understates rather than overstates what was resolved;
 	// an empty remaining list is the only proof that everything was resolved.
-	verdict.netReduction = max(len(verdict.submitted)-len(remaining), 0)
+	verdict.netReduction = max(len(submitted.lines)+submitted.omitted-len(remaining.lines)-remaining.omitted, 0)
 
 	return verdict
-}
-
-// messages renders errors for display, preserving the order they were reported.
-func messages(errs []error) []string {
-	if len(errs) == 0 {
-		return nil
-	}
-
-	out := make([]string, 0, len(errs))
-	for _, err := range errs {
-		out = append(out, err.Error())
-	}
-	return out
 }
 
 // reparseErrors parses the serialized output and returns the parse errors it
 // reports. The second result is false when the output could not be parsed at
 // all, leaving the comparison unavailable rather than wrong.
-func (h *Handler) reparseErrors(ctx context.Context, output string) ([]string, bool) {
+func (h *Handler) reparseErrors(ctx context.Context, output string) (shownLines, bool) {
 	start := time.Now()
 	result, err := parser.ParseWithOptions(parser.WithBytes([]byte(output)))
 	h.instruments.recordPackageDuration(ctx, "parser", start)
 	if err != nil || result == nil {
 		slog.Warn("could not re-parse fixed output to verify parse errors", "error", err)
-		return nil, false
+		return shownLines{}, false
 	}
 
-	return messages(result.Errors), true
+	return parseErrorLines(result.Errors), true
 }

@@ -133,17 +133,19 @@ func (h *Handler) handleGenerate(_ context.Context, req *builder.Request) builde
 		generator.WithTypes(true),
 		generator.WithClient(output == outputClient || output == outputAll),
 		generator.WithServer(output == outputServer || output == outputAll),
+		generator.WithMaxOutputBytes(maxGeneratedBytes),
 	)
 	h.instruments.recordPackageDuration(r.Context(), "generator", genStart)
 	if err != nil {
 		// The generator refuses a document with parse errors by their count,
 		// so name them.
-		details := make([]ErrorDetail, 0, len(parseResult.Errors))
-		for _, parseErr := range parseResult.Errors {
-			details = append(details, ErrorDetail{Code: "PARSE_ERROR", Message: parseErr.Error()})
+		shown := parseErrorLines(parseResult.Errors)
+		details := make([]ErrorDetail, 0, len(shown.lines))
+		for _, line := range shown.lines {
+			details = append(details, ErrorDetail{Code: "PARSE_ERROR", Message: line})
 		}
 		return h.renderErrorDetails(r, http.StatusUnprocessableEntity, "GENERATE_FAILED",
-			fmt.Sprintf("generation failed: %v", err), details)
+			refusalMessage("generation failed", err, "generate"), details, shown.omitted)
 	}
 
 	// Where no Go toolchain is installed, as on this site's server, the

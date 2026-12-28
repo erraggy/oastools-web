@@ -229,6 +229,7 @@ func newRefGraph(result *parser.ParseResult) *refGraph {
 	// The walk fails only for a document it cannot read, which has no
 	// references to record either.
 	_ = walker.Walk(result,
+		walker.WithLazyPaths(), // no handler here reads a path
 		walker.WithParentTracking(),
 		walker.WithOperationHandler(func(wc *walker.WalkContext, op *parser.Operation) walker.Action {
 			if item, ok := wc.ParentPathItem(); ok && op != nil {

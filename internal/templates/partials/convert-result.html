@@ -11,7 +11,7 @@
 
     {{if .Issues}}
     <div class="issues-section">
-        <h3>Conversion Notes ({{len .Issues}})</h3>
+        <h3>Conversion Notes ({{.TotalIssues}})</h3>
         <ul class="issue-list">
             {{range .Issues}}
             <li class="issue-item issue-warning">
@@ -19,7 +19,7 @@
                 <p class="issue-message">{{.Message}}</p>
             </li>
             {{end}}
-        </ul>
+        </ul>{{template "not-listed" .OmittedIssues}}
     </div>
     {{end}}
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -19,14 +20,19 @@ import (
 
 // JoinResponse represents the join result.
 type JoinResponse struct {
-	FileCount      int                 `json:"fileCount"`
-	Version        string              `json:"version"`
-	CollisionCount int                 `json:"collisionCount"`
-	Warnings       []string            `json:"warnings"`
-	Consolidations []ConsolidationInfo `json:"consolidations,omitempty"`
-	Result         string              `json:"result"`
-	Format         string              `json:"format"`
+	FileCount      int      `json:"fileCount"`
+	Version        string   `json:"version"`
+	CollisionCount int      `json:"collisionCount"`
+	Warnings       []string `json:"warnings"`
+	// OmittedWarnings counts the warnings given and not listed.
+	OmittedWarnings int                 `json:"omittedWarnings,omitempty"`
+	Consolidations  []ConsolidationInfo `json:"consolidations,omitempty"`
+	Result          string              `json:"result"`
+	Format          string              `json:"format"`
 }
+
+// TotalWarnings is how many warnings were given, listed or not.
+func (r JoinResponse) TotalWarnings() int { return len(r.Warnings) + r.OmittedWarnings }
 
 // ConsolidationInfo reports one group that semantic deduplication folded into a
 // single surviving schema name. Populated only when the deduplication report is
@@ -106,6 +112,8 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 
 	// Configure joiner with collision strategy
 	config := joiner.DefaultConfig()
+	config.MaxWarnings = maxListed
+	config.MaxWarningBytes = maxListedBytes
 	config.DefaultStrategy = parseCollisionStrategy(r.FormValue("strategy"))
 
 	// The joiner reads an empty strategy for schemas or for the other
@@ -212,7 +220,16 @@ func (h *Handler) handleJoin(_ context.Context, req *builder.Request) builder.Re
 	// names read from the uploaded documents would not be the ones that met.
 	switch {
 	case preOverlay == nil:
-		result.Warnings = append(result.Warnings, keptFirstComponents(parseResults, postOverlay != nil)...)
+		// One list on the page, so one limit for both sources of it.
+		shown := shownLines{omitted: result.OmittedWarnings}
+		for _, warning := range result.Warnings {
+			shown.lines = append(shown.lines, warning)
+			shown.bytes += len(warning)
+		}
+		for warning := range keptFirstComponents(parseResults, postOverlay != nil) {
+			shown.add(warning)
+		}
+		result.Warnings, result.OmittedWarnings = shown.lines, shown.omitted
 	case joinResult.CollisionCount > 0:
 		result.Warnings = append(result.Warnings, preOverlayCollisionNote)
 	}
@@ -245,7 +262,7 @@ const preOverlayCollisionNote = "A pre-join overlay ran, so components other tha
 // references silently land on the first one's definition. It is only called
 // for a join that succeeded, where the strategy for these components was to
 // keep the first.
-func keptFirstComponents(docs []parser.ParseResult, postOverlay bool) []string {
+func keptFirstComponents(docs []parser.ParseResult, postOverlay bool) iter.Seq[string] {
 	type key struct{ section, name string }
 	declaredIn := make(map[key][]string)
 	var order []key
@@ -277,22 +294,24 @@ func keptFirstComponents(docs []parser.ParseResult, postOverlay bool) []string {
 	slices.SortFunc(order, func(a, b key) int {
 		return cmp.Or(cmp.Compare(a.section, b.section), cmp.Compare(a.name, b.name))
 	})
-	var warnings []string
-	for _, k := range order {
-		sources := declaredIn[k]
-		if len(sources) < 2 {
-			continue
+	return func(yield func(string) bool) {
+		for _, k := range order {
+			sources := declaredIn[k]
+			if len(sources) < 2 {
+				continue
+			}
+			warning := fmt.Sprintf(
+				"%s '%s' is declared in %s: the join kept the one from %s and pointed references from the other documents at it",
+				k.section, k.name, strings.Join(sources, ", "), sources[0])
+			if postOverlay {
+				// The overlay may have changed or removed it since.
+				warning += ", before the post-join overlay ran"
+			}
+			if !yield(warning) {
+				return
+			}
 		}
-		warning := fmt.Sprintf(
-			"%s '%s' is declared in %s: the join kept the one from %s and pointed references from the other documents at it",
-			k.section, k.name, strings.Join(sources, ", "), sources[0])
-		if postOverlay {
-			// The overlay may have changed or removed it since.
-			warning += ", before the post-join overlay ran"
-		}
-		warnings = append(warnings, warning)
 	}
-	return warnings
 }
 
 func parseCollisionStrategy(s string) joiner.CollisionStrategy {
@@ -425,13 +444,14 @@ func (h *Handler) buildJoinResponse(parseResults []parser.ParseResult, joinResul
 	}
 
 	return JoinResponse{
-		FileCount:      len(parseResults),
-		Version:        version,
-		CollisionCount: joinResult.CollisionCount,
-		Warnings:       joinResult.Warnings,
-		Consolidations: buildConsolidations(joinResult.Consolidations),
-		Result:         output,
-		Format:         format,
+		FileCount:       len(parseResults),
+		Version:         version,
+		CollisionCount:  joinResult.CollisionCount,
+		Warnings:        joinResult.Warnings,
+		OmittedWarnings: joinResult.OmittedWarnings,
+		Consolidations:  buildConsolidations(joinResult.Consolidations),
+		Result:          output,
+		Format:          format,
 	}
 }
 

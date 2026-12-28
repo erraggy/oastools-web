@@ -3,7 +3,7 @@
     <div class="result-header">
         <h2>Fix Result</h2>
         {{if .Fixes}}
-        <span class="badge badge-success">{{len .Fixes}} fix{{if ne (len .Fixes) 1}}es{{end}} {{if .DryRun}}found{{else}}applied{{end}}</span>
+        <span class="badge badge-success">{{.TotalFixes}} fix{{if ne .TotalFixes 1}}es{{end}} {{if .DryRun}}found{{else}}applied{{end}}</span>
         {{else}}
         <span class="badge badge-info">No fixes needed</span>
         {{end}}
@@ -11,7 +11,7 @@
         <span class="badge badge-warning">dry run</span>
         {{end}}
         {{if .RemainingIssues}}
-        <span class="badge badge-warning">{{len .RemainingIssues}} issue{{if ne (len .RemainingIssues) 1}}s{{end}} after fixing</span>
+        <span class="badge badge-warning">{{.TotalRemaining}} issue{{if ne .TotalRemaining 1}}s{{end}} after fixing</span>
         {{end}}
     </div>
 
@@ -19,7 +19,7 @@
 
     {{if .Fixes}}
     <div class="issues-section">
-        <h3>{{if .DryRun}}Fixes Found ({{len .Fixes}}){{else}}Applied Fixes ({{len .Fixes}}){{end}}</h3>
+        <h3>{{if .DryRun}}Fixes Found ({{.TotalFixes}}){{else}}Applied Fixes ({{.TotalFixes}}){{end}}</h3>
         <ul class="issue-list">
             {{range .Fixes}}
             <li class="issue-item issue-success">
@@ -28,7 +28,7 @@
                 <span class="fix-type">{{.Type}}</span>
             </li>
             {{end}}
-        </ul>
+        </ul>{{template "not-listed" .OmittedFixes}}
     </div>
     {{else}}
     <p class="success-message">Your specification had no issues that required fixing.</p>
@@ -36,7 +36,7 @@
 
     {{if .RemainingIssues}}
     <div class="issues-section">
-        <h3>Issues Detected After Fixing ({{len .RemainingIssues}})</h3>
+        <h3>Issues Detected After Fixing ({{.TotalRemaining}})</h3>
         <p class="issue-message">
             {{if .AllFixTypesRun}}
             Every fix type ran. These are the issues that the parser reports in the fixed output, so they may need editing by hand.
@@ -50,17 +50,17 @@
                 <p class="issue-message">{{.}}</p>
             </li>
             {{end}}
-        </ul>
+        </ul>{{template "not-listed" .OmittedRemainingIssues}}
     </div>
     {{end}}
 
     {{if .SubmittedIssues}}
     <details class="parse-issues">
         <summary>
-            Issues in the submitted document ({{len .SubmittedIssues}})
+            Issues in the submitted document ({{.TotalSubmitted}})
             {{if .VerdictKnown}}
               {{if .RemainingIssues}}
-              &mdash; {{len .RemainingIssues}} in the fixed output
+              &mdash; {{.TotalRemaining}} in the fixed output
               {{else}}
               &mdash; all resolved
               {{end}}
@@ -86,7 +86,7 @@
                     <p class="issue-message">{{.}}</p>
                 </li>
                 {{end}}
-            </ul>
+            </ul>{{template "not-listed" .OmittedSubmittedIssues}}
         </div>
     </details>
     {{end}}
