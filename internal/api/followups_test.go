@@ -609,14 +609,14 @@ components:
 		"components.responses 'Gone' is declared in a.yaml, b.yaml: the join kept the one from a.yaml and pointed references from the other documents at it",
 		"components.securitySchemes 'key' is declared in a.yaml, b.yaml: the join kept the one from a.yaml and pointed references from the other documents at it",
 	}
-	if got := keptFirstComponents(docs, false); !reflect.DeepEqual(got, want) {
+	if got := slices.Collect(keptFirstComponents(docs, false)); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 	// A post-join overlay may have changed what was kept.
 	for i := range want {
 		want[i] += ", before the post-join overlay ran"
 	}
-	if got := keptFirstComponents(docs, true); !reflect.DeepEqual(got, want) {
+	if got := slices.Collect(keptFirstComponents(docs, true)); !reflect.DeepEqual(got, want) {
 		t.Errorf("with a post-join overlay:\ngot %q\nwant %q", got, want)
 	}
 }

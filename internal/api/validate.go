@@ -22,8 +22,18 @@ type ValidateResponse struct {
 	Version          string            `json:"version"`
 	Errors           []ValidationIssue `json:"errors"`
 	Warnings         []ValidationIssue `json:"warnings"`
-	Statistics       ValidationStats   `json:"statistics"`
+	// OmittedErrors and OmittedWarnings count what was found and not listed.
+	// The figures in Statistics include them.
+	OmittedErrors   int             `json:"omittedErrors,omitempty"`
+	OmittedWarnings int             `json:"omittedWarnings,omitempty"`
+	Statistics      ValidationStats `json:"statistics"`
 }
+
+// TotalErrors is how many errors were found, listed or not.
+func (r ValidateResponse) TotalErrors() int { return len(r.Errors) + r.OmittedErrors }
+
+// TotalWarnings is how many warnings were found, listed or not.
+func (r ValidateResponse) TotalWarnings() int { return len(r.Warnings) + r.OmittedWarnings }
 
 // ValidationIssue represents a single validation error or warning.
 type ValidationIssue struct {
@@ -52,6 +62,8 @@ type ErrorDetail struct {
 	Code    string        `json:"code"`
 	Message string        `json:"message"`
 	Details []ErrorDetail `json:"details,omitempty"`
+	// OmittedDetails counts the reasons found and not listed in Details.
+	OmittedDetails int `json:"omittedDetails,omitempty"`
 }
 
 func (h *Handler) handleValidate(_ context.Context, req *builder.Request) builder.Response {
@@ -96,6 +108,8 @@ func (h *Handler) handleValidate(_ context.Context, req *builder.Request) builde
 	v.StrictMode = strict
 	v.IncludeWarnings = includeWarnings
 	v.ValidateStructure = validateStructure
+	v.MaxIssues = maxListed
+	v.MaxIssueBytes = maxListedBytes
 	validateStart := time.Now()
 	validationResult, err := v.ValidateParsed(*parseResult)
 	h.instruments.recordPackageDuration(r.Context(), "validator", validateStart)
@@ -144,10 +158,12 @@ func (h *Handler) buildValidateResponse(valResult *validator.ValidationResult) V
 	}
 
 	return ValidateResponse{
-		Valid:    valResult.Valid,
-		Version:  valResult.Version,
-		Errors:   errors,
-		Warnings: warnings,
+		Valid:           valResult.Valid,
+		Version:         valResult.Version,
+		Errors:          errors,
+		Warnings:        warnings,
+		OmittedErrors:   valResult.OmittedErrors,
+		OmittedWarnings: valResult.OmittedWarnings,
 		Statistics: ValidationStats{
 			Paths:      valResult.Stats.PathCount,
 			Operations: valResult.Stats.OperationCount,

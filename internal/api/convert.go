@@ -17,9 +17,14 @@ type ConvertResponse struct {
 	SourceVersion string            `json:"sourceVersion"`
 	TargetVersion string            `json:"targetVersion"`
 	Issues        []ConversionIssue `json:"issues"`
-	Result        string            `json:"result"`
-	Format        string            `json:"format"`
+	// OmittedIssues counts the issues found and not listed.
+	OmittedIssues int    `json:"omittedIssues,omitempty"`
+	Result        string `json:"result"`
+	Format        string `json:"format"`
 }
+
+// TotalIssues is how many issues were found, listed or not.
+func (r ConvertResponse) TotalIssues() int { return len(r.Issues) + r.OmittedIssues }
 
 // ConversionIssue represents a single conversion issue or warning.
 type ConversionIssue struct {
@@ -84,6 +89,9 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 		converter.WithTargetVersion(targetVersion),
 		converter.WithStrictMode(strict),
 		converter.WithIncludeInfo(includeInfo),
+		converter.WithMaxIssues(maxListed),
+		converter.WithMaxIssueBytes(maxListedBytes),
+		converter.WithMaxOutputBytes(maxConvertedBytes),
 	}
 	if preOverlay != nil {
 		opts = append(opts, converter.WithPreConversionOverlay(preOverlay))
@@ -99,11 +107,13 @@ func (h *Handler) handleConvert(_ context.Context, req *builder.Request) builder
 	if err != nil {
 		// A strict refusal comes with the result, whose issues say why.
 		var details []ErrorDetail
+		omitted := 0
 		if convertResult != nil {
 			details = refusalDetails(convertResult.Issues)
+			omitted = convertResult.CriticalCount + convertResult.WarningCount - len(details)
 		}
 		return h.renderErrorDetails(r, http.StatusUnprocessableEntity, "CONVERSION_FAILED",
-			fmt.Sprintf("conversion failed: %v", err), details)
+			refusalMessage("conversion failed", err, "convert"), details, omitted)
 	}
 
 	// Serialize result in preferred format
@@ -141,6 +151,7 @@ func (h *Handler) buildConvertResponse(parseResult *parser.ParseResult, targetVe
 		SourceVersion: parseResult.Version,
 		TargetVersion: targetVersion,
 		Issues:        issues,
+		OmittedIssues: convResult.OmittedIssues,
 		Result:        output,
 		Format:        format,
 	}
