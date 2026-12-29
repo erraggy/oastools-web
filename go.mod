@@ -4,13 +4,13 @@ go 1.26.12
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
-	github.com/erraggy/oastools v1.77.0
+	github.com/erraggy/oastools v1.78.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
-	go.yaml.in/yaml/v4 v4.0.0-rc.4
+	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/time v0.16.0
 	google.golang.org/grpc v1.86.0
 )
