@@ -22,6 +22,9 @@ The main `oastools` library repo is located at `~/code/oastools` (sibling direct
 - A PR to be admin-merged once CI passes, without waiting for a review, carries `@coderabbitai ignore` on its own line in its description. A PR merged on a CodeRabbit approval does not.
 - Remote branches auto-delete on merge; only local branch cleanup needed
 
+### Scheduled Updates
+Dependabot (`.github/dependabot.yml`) opens at most two version update pull requests a week, one for Go modules and one for GitHub Actions. oastools itself is left out, since `update-oastools.yml` updates it after each release.
+
 ### Commit Conventions
 - Conventional commits format
 - Subject line: max 72 characters
