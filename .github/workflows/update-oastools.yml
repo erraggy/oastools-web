@@ -162,6 +162,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Approvals can come out of order: a deploy left waiting must not put an
+      # older oastools back after a newer one was merged.
+      - name: Refuse an update that main has moved past
+        run: |
+          merged=$(git show HEAD:go.mod | grep -E '^\s*github\.com/erraggy/oastools v')
+          latest=$(git show origin/main:go.mod | grep -E '^\s*github\.com/erraggy/oastools v')
+          if [[ "$merged" != "$latest" ]]; then
+            echo "main now has ${latest}, this run merged ${merged}: approve the newer run" >&2
+            exit 1
+          fi
+
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
           # yamllint disable-line rule:line-length
@@ -173,10 +184,15 @@ jobs:
           project_id: oastools-web
 
       - name: Deploy via Cloud Build
+        # The build runs as the account the version tag builds use. Without the
+        # option it would run as the project's default compute account.
+        env:
+          BUILD_ACCOUNT: "cloud-build-deployer@oastools-web.iam.gserviceaccount.com"
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
           APP_VERSION=$(git describe --tags --always)
           gcloud builds submit \
             --config=cloudbuild.yaml \
             --region=us-central1 \
+            --service-account="projects/oastools-web/serviceAccounts/${BUILD_ACCOUNT}" \
             --substitutions=SHORT_SHA="${SHORT_SHA}",_APP_VERSION="${APP_VERSION}"
