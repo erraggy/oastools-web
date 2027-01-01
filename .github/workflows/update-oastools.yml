@@ -1,6 +1,8 @@
 # Automatically bumps the oastools dependency when a new release is published.
 # Triggered via repository_dispatch from the oastools release workflow.
-# Runs make check, creates a PR, admin-merges, and deploys via Cloud Build.
+# The update job runs make check, creates a PR and admin-merges it. The deploy job
+# then waits for an approval in the production environment before it deploys
+# main via Cloud Build.
 
 name: Update oastools
 
@@ -8,22 +10,23 @@ on:
   repository_dispatch:
     types: [oastools-release]
 
+permissions:
+  contents: read
+
 jobs:
   update:
     runs-on: ubuntu-latest
     # The go get step below may wait out a checksum database lag of several
-    # minutes before the rest of this job -- linters, checks, PR merge, and a
-    # Cloud Build deploy -- even begins.
+    # minutes before the rest of this job -- linters, checks and PR merge --
+    # even begins.
     timeout-minutes: 25
-    permissions:
-      contents: read
-      id-token: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          token: ${{ secrets.OASTOOLS_WEB_PAT }}
-          fetch-depth: 0
+          # The steps before the merge install and run third-party code, so the
+          # token that can merge is not left in the git configuration for them.
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
@@ -70,7 +73,7 @@ jobs:
           # Ten attempts at 60s covers the roughly four-minute lag measured on
           # v1.54.0 and v1.55.0, plus headroom for the longer (10+ minute)
           # proxy-indexing lag observed on v1.58.0. Keep that inside the job's
-          # timeout-minutes with room for the deploy that follows.
+          # timeout-minutes with room for the checks that follow.
           for attempt in $(seq 1 10); do
             if out=$(go get "github.com/erraggy/oastools@${VERSION}" 2>&1); then
               echo "$out"
@@ -120,6 +123,7 @@ jobs:
           git checkout -b "${BRANCH}"
           git add go.mod go.sum
           git commit -m "chore: bump oastools to ${VERSION}"
+          gh auth setup-git
           git push -u origin "${BRANCH}"
           gh pr create \
             --title "chore: bump oastools to ${VERSION}" \
@@ -128,11 +132,26 @@ jobs:
           @coderabbitai ignore"
           gh pr merge --admin --squash
 
-      - name: Sync to merged main
-        run: |
-          git fetch origin main
-          git checkout main
-          git reset --hard origin/main
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Google Cloud accepts a login only from this environment, which takes runs
+    # on main only and waits for a reviewer.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      # main as it is when the deploy is approved, not the commit merged above: a
+      # deploy left waiting must not put older code back over a newer one. The
+      # tags are for git describe below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
@@ -145,10 +164,15 @@ jobs:
           project_id: oastools-web
 
       - name: Deploy via Cloud Build
+        # The build runs as the account the version tag builds use. Without the
+        # option it would run as the project's default compute account.
+        env:
+          BUILD_ACCOUNT: "cloud-build-deployer@oastools-web.iam.gserviceaccount.com"
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
           APP_VERSION=$(git describe --tags --always)
           gcloud builds submit \
             --config=cloudbuild.yaml \
             --region=us-central1 \
+            --service-account="projects/oastools-web/serviceAccounts/${BUILD_ACCOUNT}" \
             --substitutions=SHORT_SHA="${SHORT_SHA}",_APP_VERSION="${APP_VERSION}"

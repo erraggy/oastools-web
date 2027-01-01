@@ -118,7 +118,7 @@ gcloud run deploy oastools-web \
     --min-instances 0
 ```
 
-Automated oastools dependency updates are deployed directly via `gcloud builds submit` from the `update-oastools.yml` GitHub Actions workflow (no version tag needed).
+Automated oastools dependency updates need no version tag. The `update-oastools.yml` GitHub Actions workflow checks the update and merges it, then its `deploy` job waits for an approval in the `production` environment and deploys `main`, as it is at that moment, via `gcloud builds submit`. Google Cloud accepts a GitHub Actions login only from that environment, so a new workflow that deploys has to name it.
 
 Rollback: `gcloud run services update-traffic oastools-web --to-revisions=<revision>=100`
 
