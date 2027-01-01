@@ -1,8 +1,8 @@
 # Automatically bumps the oastools dependency when a new release is published.
 # Triggered via repository_dispatch from the oastools release workflow.
 # The update job runs make check, creates a PR and admin-merges it. The deploy job
-# then waits for an approval in the production environment before it deploys the
-# merged commit via Cloud Build.
+# then waits for an approval in the production environment before it deploys
+# main via Cloud Build.
 
 name: Update oastools
 
@@ -20,8 +20,6 @@ jobs:
     # minutes before the rest of this job -- linters, checks and PR merge --
     # even begins.
     timeout-minutes: 25
-    outputs:
-      merged-sha: ${{ steps.merge.outputs.merged-sha }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -115,7 +113,6 @@ jobs:
       - run: make check
 
       - name: Create and merge PR
-        id: merge
         env:
           GH_TOKEN: ${{ secrets.OASTOOLS_WEB_PAT }}
           VERSION: ${{ github.event.client_payload.version }}
@@ -135,13 +132,6 @@ jobs:
           @coderabbitai ignore"
           gh pr merge --admin --squash
 
-          MERGED_SHA=$(gh pr view "${BRANCH}" --json mergeCommit --jq .mergeCommit.oid)
-          if ! [[ "$MERGED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "GitHub did not report a merge commit: $MERGED_SHA" >&2
-            exit 1
-          fi
-          echo "merged-sha=${MERGED_SHA}" >> "$GITHUB_OUTPUT"
-
   deploy:
     needs: update
     runs-on: ubuntu-latest
@@ -154,24 +144,14 @@ jobs:
       id-token: write
 
     steps:
-      # The commit the update job merged, whatever main holds by the time the
-      # deploy is approved. The tags are for git describe below.
+      # main as it is when the deploy is approved, not the commit merged above: a
+      # deploy left waiting must not put older code back over a newer one. The
+      # tags are for git describe below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ needs.update.outputs.merged-sha }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
-
-      # Approvals can come out of order: a deploy left waiting must not put an
-      # older oastools back after a newer one was merged.
-      - name: Refuse an update that main has moved past
-        run: |
-          merged=$(git show HEAD:go.mod | grep -E '^\s*github\.com/erraggy/oastools v')
-          latest=$(git show origin/main:go.mod | grep -E '^\s*github\.com/erraggy/oastools v')
-          if [[ "$merged" != "$latest" ]]; then
-            echo "main now has ${latest}, this run merged ${merged}: approve the newer run" >&2
-            exit 1
-          fi
 
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
         with:
